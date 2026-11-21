@@ -1,0 +1,291 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace PhoneAudioTray
+{
+    internal sealed class CooperationSettings
+    {
+        public string Serial = "";
+        public string ProtectedToken = "";
+        public bool Enabled;
+        public bool Notifications;
+        public bool Control;
+        public bool Reply;
+        public bool Lock;
+    }
+
+    internal static class Cooperation
+    {
+        private static readonly object Gate = new object(), SendGate = new object();
+        private static CooperationSettings settings = new CooperationSettings();
+        private static CancellationTokenSource cancel;
+        private static Task worker;
+        private static TcpClient client;
+        private static TcpListener listener;
+        private static string state = "未配对";
+        private static bool authenticated;
+        internal static event Action Changed;
+        internal static readonly PhoneNotifications Notifications = new PhoneNotifications();
+        private static string SettingsFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhoneAudioTray", "cooperation.json"); } }
+        internal static string State { get { lock (Gate) return state; } }
+        internal static CooperationSettings Settings { get { lock (Gate) return UsbProtocol.Serializer().Deserialize<CooperationSettings>(UsbProtocol.Serializer().Serialize(settings)); } }
+        private static void SetState(string value) { lock (Gate) state = value; RaiseChanged(); }
+        private static void RaiseChanged() { var changed = Changed; if (changed != null) try { changed(); } catch { } }
+        internal static void Initialize()
+        {
+            try {
+                if (File.Exists(SettingsFile)) {
+                    var file = new FileInfo(SettingsFile);
+                    if (file.Length > 32768) throw new InvalidDataException();
+                    var loaded = UsbProtocol.Serializer().Deserialize<CooperationSettings>(File.ReadAllText(SettingsFile));
+                    if (loaded == null || !ValidSerial(loaded.Serial)) throw new InvalidDataException();
+                    UnlockToken(loaded); lock (Gate) settings = loaded;
+                    SetState(loaded.Enabled ? "等待已配对 USB 手机" : "协作已暂停");
+                }
+            } catch { SetState("配对配置无法读取，请重新配对"); }
+            Start();
+        }
+        internal static bool ValidSerial(string serial) { return serial != null && Regex.IsMatch(serial, @"\A[A-Za-z0-9._-]{1,128}\z") && !serial.StartsWith("emulator-", StringComparison.Ordinal); }
+        private static string UnlockToken(CooperationSettings value)
+        {
+            string token = Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(value.ProtectedToken), null, DataProtectionScope.CurrentUser));
+            UsbProtocol.Token(token); return token;
+        }
+        private static void Save()
+        {
+            var dir = Path.GetDirectoryName(SettingsFile); Directory.CreateDirectory(dir);
+            var temp = SettingsFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                File.WriteAllText(temp, UsbProtocol.Serializer().Serialize(Settings), new UTF8Encoding(false));
+                if (File.Exists(SettingsFile)) File.Replace(temp, SettingsFile, null); else File.Move(temp, SettingsFile);
+            } finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+        internal static string UsbSerial()
+        {
+            string serial = Transfer.RunFileCommand("-d get-serialno", 5000).Trim();
+            if (!ValidSerial(serial) || serial == "unknown") throw new InvalidOperationException("请只连接一台已授权 USB 手机，再重试。");
+            return serial;
+        }
+        internal static void Pair()
+        {
+            string serial = UsbSerial();
+            string token = UsbProtocol.RandomHex();
+            // Token is passed only to this explicit local component. Never log arguments/errors.
+            string output;
+            try {
+                output = Transfer.RunFileCommand("-s " + Transfer.Arg(serial) + " shell am start -n io.github.chuansheng.companion/.MainActivity --es pair_token " + token + " --es pair_name " + Transfer.ShellQ("Transmit Windows"), 8000);
+            } catch { throw new InvalidOperationException("无法打开手机配套程序。请先安装 APK 并允许 USB 调试。"); }
+            if (output.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0 || output.IndexOf("Exception", StringComparison.OrdinalIgnoreCase) >= 0)
+                throw new InvalidOperationException("手机配套程序未安装或未能打开。");
+            Stop();
+            lock (Gate) settings = new CooperationSettings { Serial = serial, Enabled = true,
+                ProtectedToken = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(token), null, DataProtectionScope.CurrentUser)) };
+            Save(); SetState("等待手机确认配对并启动协作"); Start();
+        }
+        internal static void Permissions(bool notifications, bool control, bool reply, bool allowLock)
+        {
+            UpdatePermissions(notifications, control, reply, allowLock);
+            Save();
+            Send(PermissionMessage("permissions")); RaiseChanged();
+        }
+        internal static void UpdatePermissions(bool notifications, bool control, bool reply, bool allowLock)
+        {
+            lock (Gate) { settings.Notifications = notifications; settings.Control = control; settings.Reply = reply; settings.Lock = allowLock && control; if (!notifications) Notifications.Clear(); }
+        }
+        internal static void Enable(bool value)
+        {
+            lock (Gate) settings.Enabled = value;
+            Save();
+            if (value) Start(); else { Stop(); SetState("协作已暂停"); }
+        }
+        internal static void Forget()
+        {
+            Stop(); lock (Gate) settings = new CooperationSettings();
+            if (File.Exists(SettingsFile)) File.Delete(SettingsFile);
+            SetState("已撤销电脑配对；可在手机端同时清除");
+        }
+        private static Dictionary<string, object> PermissionMessage(string type)
+        {
+            var s = Settings; var message = UsbProtocol.Message(type);
+            message["notifications"] = s.Notifications; message["control"] = s.Control;
+            message["reply"] = s.Reply; message["lock"] = s.Lock; return message;
+        }
+        internal static void Start()
+        {
+            lock (Gate) {
+                if (!settings.Enabled || settings.Serial.Length == 0 || (worker != null && !worker.IsCompleted)) return;
+                cancel = new CancellationTokenSource(); var token = cancel.Token;
+                worker = Task.Run(() => Run(token));
+            }
+        }
+        internal static void Stop()
+        {
+            Task running;
+            lock (Gate) {
+                if (cancel != null) cancel.Cancel();
+                authenticated = false;
+                if (client != null) client.Close();
+                if (listener != null) listener.Stop();
+                running = worker;
+            }
+            if (running != null && !running.Wait(12000)) throw new TimeoutException("协作线程仍在停止，请稍后重试");
+            Notifications.Clear();
+        }
+        internal static bool Send(IDictionary<string, object> message)
+        {
+            lock (SendGate) {
+                TcpClient connection;
+                lock (Gate) { if (!authenticated) return false; connection = client; }
+                try { if (connection == null) return false; UsbProtocol.Write(connection.GetStream(), message); return true; }
+                catch { try { connection.Close(); } catch { } return false; }
+            }
+        }
+        private static void Run(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested) {
+                var config = Settings; int hostPort = 0; bool mapped = false;
+                try {
+                    if (UsbSerial() != config.Serial) throw new InvalidOperationException("等待已配对 USB 手机（当前插入的设备不同）");
+                    string secret = UnlockToken(config);
+                    var server = new TcpListener(IPAddress.Loopback, 0); server.Start(2);
+                    lock (Gate) listener = server;
+                    hostPort = ((IPEndPoint)server.LocalEndpoint).Port;
+                    Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --no-rebind tcp:" + UsbProtocol.Port + " tcp:" + hostPort, 5000);
+                    mapped = true; SetState("USB 通道已就绪，等待手机协作");
+                    var probe = Stopwatch.StartNew();
+                    while (!token.IsCancellationRequested) {
+                        if (!server.Pending()) {
+                            if (probe.ElapsedMilliseconds > 5000) { if (UsbSerial() != config.Serial) throw new IOException("USB disconnected"); probe.Restart(); }
+                            token.WaitHandle.WaitOne(100); continue;
+                        }
+                        var connection = server.AcceptTcpClient();
+                        lock (Gate) client = connection;
+                        using (connection) {
+                            connection.NoDelay = true; connection.ReceiveTimeout = 5000; connection.SendTimeout = 5000;
+                            try { Authenticate(connection, secret); }
+                            catch { SetState("手机认证失败或超时，请检查配对"); token.WaitHandle.WaitOne(1000); continue; }
+                            lock (Gate) authenticated = true;
+                            connection.ReceiveTimeout = 45000;
+                            SetState("USB 协作已连接 · " + config.Serial);
+                            try {
+                                while (!token.IsCancellationRequested) Handle(UsbProtocol.Read(connection.GetStream()));
+                            } finally { lock (Gate) authenticated = false; Notifications.Clear(); }
+                        }
+                    }
+                } catch (Exception ex) {
+                    if (!token.IsCancellationRequested) {
+                        // No external payload, auth token, notification content, or raw subprocess command in logs.
+                        SetState("等待重连（" + ex.GetType().Name + "）；请确认 USB、手机协作及端口未被占用");
+                    }
+                } finally {
+                    lock (Gate) { authenticated = false; if (client != null) client.Close(); client = null; if (listener != null) listener.Stop(); listener = null; }
+                    if (mapped) {
+                        try {
+                            var rules = Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --list", 2000);
+                            if (rules.Split('\n').Any(line => line.TrimEnd('\r').EndsWith("tcp:" + UsbProtocol.Port + " tcp:" + hostPort, StringComparison.Ordinal)))
+                                Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --remove tcp:" + UsbProtocol.Port, 2000);
+                        } catch { }
+                    }
+                }
+                token.WaitHandle.WaitOne(3000);
+            }
+        }
+        private static void Authenticate(TcpClient connection, string secret)
+        {
+            var stream = connection.GetStream(); var nonce = UsbProtocol.RandomHex();
+            var challenge = UsbProtocol.Message("challenge"); challenge["version"] = 1; challenge["nonce"] = nonce;
+            UsbProtocol.Write(stream, challenge);
+            var auth = UsbProtocol.Read(stream, 5000);
+            object version;
+            if (UsbProtocol.Text(auth, "type", 20) != "auth" || !auth.TryGetValue("version", out version) || !(version is int) || (int)version != 1)
+                throw new InvalidDataException("Unsupported authentication");
+            var phoneNonce = UsbProtocol.Text(auth, "nonce", 64);
+            if (!UsbProtocol.Equal(UsbProtocol.Proof(secret, "phone", nonce, phoneNonce), UsbProtocol.Text(auth, "proof", 64)))
+                throw new InvalidDataException("Authentication failed");
+            var ready = PermissionMessage("ready"); ready["proof"] = UsbProtocol.Proof(secret, "pc", nonce, phoneNonce);
+            UsbProtocol.Write(stream, ready);
+        }
+        private static void Handle(Dictionary<string, object> message)
+        {
+            string type = UsbProtocol.Text(message, "type", 32);
+            if (type == "ping") { Send(UsbProtocol.Message("pong")); return; }
+            if (type == "listener") {
+                if (!UsbProtocol.Flag(message, "enabled")) { Notifications.Clear(); SetState("USB 已连接；手机通知访问未授权或已撤销"); }
+                else SetState("USB 已连接；手机通知访问已授权");
+                return;
+            }
+            lock (Gate) {
+                if (!settings.Notifications) return;
+                switch (type) {
+                    case "snapshot_begin": Notifications.BeginSnapshot(); break;
+                    case "snapshot_end": Notifications.EndSnapshot(); break;
+                    case "notification": Notifications.Upsert(message); break;
+                    case "removed": Notifications.Remove(UsbProtocol.Text(message, "key", 1024)); break;
+                }
+            }
+        }
+        internal static void ShowDialog() { using (var dialog = new CooperationDialog()) dialog.ShowDialog(); }
+    }
+
+    internal sealed class CooperationDialog : Form
+    {
+        private readonly Label status = new Label { AutoSize = false, Height = 45, Dock = DockStyle.Top };
+        private readonly CheckBox notifications = new CheckBox { Text = "允许手机通知同步", AutoSize = true };
+        private readonly ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        private bool busy;
+        internal CooperationDialog()
+        {
+            Text = "USB 双向协作 · 通知"; Width = 800; Height = 540; StartPosition = FormStartPosition.CenterScreen;
+            var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 85, Padding = new Padding(8) };
+            var pair = new Button { Text = "配对 USB 手机", AutoSize = true };
+            pair.Click += async (s,e) => {
+                if (busy) return;
+                if (Cooperation.Settings.Serial.Length > 0 && MessageBox.Show(this, "重新配对会撤销原电脑配对，并关闭所有协作权限。继续？", "重新配对", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                busy = true; pair.Enabled = false;
+                try { await Task.Run(() => Cooperation.Pair()); notifications.Checked = false; }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, "配对", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+                finally { busy = false; pair.Enabled = true; RefreshState(); }
+            };
+            var pause = new Button { Text = "暂停／恢复", AutoSize = true };
+            pause.Click += async (s,e) => { if (busy) return; busy = true; try { await Task.Run(() => Cooperation.Enable(!Cooperation.Settings.Enabled)); } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); } };
+            var forget = new Button { Text = "撤销配对", AutoSize = true };
+            forget.Click += async (s,e) => {
+                if (busy || MessageBox.Show(this, "撤销这台电脑的协作配对？不会影响原有音视频和文件功能。", "撤销配对", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                busy = true; try { await Task.Run(() => Cooperation.Forget()); notifications.Checked = false; } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); }
+            };
+            notifications.Checked = Cooperation.Settings.Notifications;
+            notifications.CheckedChanged += (s,e) => { if (!busy) try { Cooperation.Permissions(notifications.Checked, false, false, false); } catch (Exception ex) { MessageBox.Show(this, ex.Message); } };
+            top.Controls.AddRange(new Control[] { pair, pause, forget, notifications });
+            var hint = new Label { Text = "先安装 Android 配套 APK，在手机确认配对、启动协作并授权通知访问。隐私及应用名单在手机端设置。", AutoSize = true, MaximumSize = new Size(740, 0) };
+            top.Controls.Add(hint);
+            list.Columns.Add("应用", 150); list.Columns.Add("标题", 230); list.Columns.Add("内容", 270); list.Columns.Add("时间", 90);
+            Controls.Add(list); Controls.Add(top); Controls.Add(status);
+            timer.Tick += (s,e) => RefreshState(); timer.Start(); RefreshState();
+            FormClosed += (s,e) => timer.Dispose();
+        }
+        private string lastRows;
+        private void RefreshState()
+        {
+            status.Text = "  " + Cooperation.State;
+            var rows = Cooperation.Notifications.Snapshot();
+            string signature = string.Join("\n", rows.Select(x => x.Key + "\t" + x.Title + "\t" + x.Text + "\t" + x.Time));
+            if (signature == lastRows) return; lastRows = signature;
+            list.BeginUpdate(); list.Items.Clear();
+            foreach (var row in rows) list.Items.Add(new ListViewItem(new[] { row.App, row.Title, row.Text, row.TimeText }));
+            list.EndUpdate();
+        }
+    }
+}

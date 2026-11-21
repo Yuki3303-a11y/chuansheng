@@ -1,0 +1,63 @@
+package io.github.chuansheng.companion
+
+import android.app.*
+import android.content.*
+import android.os.*
+import android.Manifest
+import android.content.pm.PackageManager
+import android.provider.Settings as SystemSettings
+import android.widget.*
+
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private val handler = Handler(Looper.getMainLooper())
+    private val refresh = object : Runnable { override fun run() { status.text = "配对：${Settings.prefs(this@MainActivity).getString("name", "未配对")}\n${UsbService.status}\n通知访问：${if (NotificationBridge.current != null) "已连接" else "未授权或尚未连接"}"; handler.postDelayed(this,1000) } }
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,40,24,24) }
+        // Android 15+ enforces edge-to-edge; use actual system insets rather than fixed status-bar assumptions.
+        layout.setOnApplyWindowInsetsListener { view, insets -> view.setPadding(24, insets.systemWindowInsetTop + 16, 24, insets.systemWindowInsetBottom + 16); insets }
+        setContentView(ScrollView(this).apply { addView(layout) })
+        fun label(t: String) { layout.addView(TextView(this).apply { text=t; textSize=17f; setPadding(0,12,0,12) }) }
+        fun button(t: String, action: () -> Unit) { layout.addView(Button(this).apply { text=t; setOnClickListener { action() } }) }
+        label("传声 · USB 协作")
+        status = TextView(this); layout.addView(status)
+        label("仅通过 USB ADB 回环通道连接电脑。默认隐藏所有标题和正文，不保存通知历史。请只接受你刚在电脑端发起的配对。")
+        button("开始 USB 协作") {
+            if (Settings.prefs(this).getString("token",null) == null) Toast.makeText(this,"请先在电脑端发起配对",Toast.LENGTH_LONG).show()
+            else {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),1)
+                startForegroundService(Intent(this,UsbService::class.java))
+            }
+        }
+        button("停止 USB 协作") { stopService(Intent(this,UsbService::class.java)) }
+        button("打开系统通知访问设置") { startActivity(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        val hide = CheckBox(this).apply { text="隐藏所有通知标题和正文（推荐）"; isChecked=Settings.prefs(this@MainActivity).getBoolean("hide",true) }
+        layout.addView(hide)
+        hide.setOnCheckedChangeListener { _, checked ->
+            if (!checked) AlertDialog.Builder(this).setTitle("允许发送通知内容？").setMessage("通知标题和正文将发送到已配对电脑。验证码和自定义敏感词仍会隐藏，但规则不能识别所有敏感内容。").setNegativeButton("取消") { _,_ -> hide.isChecked=true }.setPositiveButton("允许") { _,_ -> Settings.prefs(this).edit().putBoolean("hide",false).apply(); UsbService.current?.resync() }.setOnCancelListener { hide.isChecked=true }.show()
+            else { Settings.prefs(this).edit().putBoolean("hide",true).apply(); UsbService.current?.resync() }
+        }
+        val inputs = linkedMapOf<String,EditText>()
+        for ((key,title) in listOf("black" to "禁止同步的包名（黑名单优先）", "white" to "仅允许的包名（留空允许其他应用）", "hidden" to "始终隐藏内容的包名", "words" to "额外敏感词")) {
+            label(title + "，用逗号或换行分隔")
+            inputs[key]=EditText(this).apply { setText(Settings.prefs(this@MainActivity).getString(key,"")); maxLines=5; layout.addView(this) }
+        }
+        button("保存过滤规则") { val edit=Settings.prefs(this).edit(); inputs.forEach { (key,view) -> edit.putString(key,view.text.toString().take(16000)) }; edit.apply(); UsbService.current?.resync(); Toast.makeText(this,"已保存",Toast.LENGTH_SHORT).show() }
+        button("解除配对") { AlertDialog.Builder(this).setMessage("停止连接并删除手机上的配对密钥？").setNegativeButton("取消",null).setPositiveButton("解除") { _,_ -> stopService(Intent(this,UsbService::class.java)); Settings.prefs(this).edit().remove("token").remove("name").apply() }.show() }
+        acceptPair(intent)
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); acceptPair(intent) }
+    private fun acceptPair(source: Intent) {
+        val token=source.getStringExtra("pair_token") ?: return
+        source.removeExtra("pair_token")
+        if (!Wire.hexValid(token)) { Toast.makeText(this,"配对请求无效",Toast.LENGTH_SHORT).show(); return }
+        val name=source.getStringExtra("pair_name")?.take(128) ?: "USB 电脑"
+        AlertDialog.Builder(this).setTitle("接受 USB 配对？").setMessage("电脑名称：$name\n\n仅在你刚从传声电脑端发起配对时接受。接受会替换现有配对；不会自动开启通知访问或协作。").setNegativeButton("拒绝",null).setPositiveButton("接受") { _,_ ->
+            stopService(Intent(this,UsbService::class.java))
+            Settings.prefs(this).edit().putString("token",token).putString("name",name).commit()
+        }.show()
+    }
+    override fun onResume() { super.onResume(); handler.post(refresh) }
+    override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
+}

@@ -27,7 +27,7 @@ namespace PhoneAudioTray
 
     internal static class Program
     {
-        public const string AppVersion = "2.0.0-phase1";
+        public const string AppVersion = "2.0.0-phase2";
 
         public static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
         /// <summary>外部 scrcpy 目录（settings.txt 里的 scrcpyDir，或同级的 Scrcpy 文件夹）</summary>
@@ -147,6 +147,7 @@ namespace PhoneAudioTray
                 Ui = new SynchronizationContext();
                 BuildTray();
                 Ipc.StartServer();
+                Cooperation.Initialize();
 
                 var ctx = new TrayContext();
 
@@ -224,6 +225,7 @@ namespace PhoneAudioTray
             connect.DropDownItems.Add("WiFi 连接…", null, (s, e) => ShowConnectDialog(true));
             connect.DropDownItems.Add("配对新设备…（首次连某台手机用）", null, (s, e) => ShowPairDialog());
             menu.Items.Add(connect);
+            menu.Items.Add("USB 双向协作…", null, (s, e) => Cooperation.ShowDialog());
 
             var volume = new ToolStripMenuItem("音量");
 
@@ -1416,6 +1418,8 @@ namespace PhoneAudioTray
 
         public static void ShutdownAll()
         {
+            try { Cooperation.Stop(); } catch { AppendLog("[协作] 停止超时，退出时关闭本机通道。"); }
+            PhoneToast.Close();
             StopAllSessions(false);
             if (Tray != null) { Tray.Visible = false; Tray.Dispose(); }
         }

@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2.0.0-phase2（本地开发，未发布）
+
+- 新增 Kotlin Android 配套 APK，通过系统 NotificationListenerService 接收通知新增、更新和撤销。
+- 新增 USB 双向认证通道：ADB reverse、Windows 回环监听、双随机数 HMAC、受限帧长和总读取时限；Windows 配对密钥由当前用户 DPAPI 保护。
+- 托盘增加独立协作窗口与通知授权开关；Android 默认隐藏正文，支持应用白/黑名单、指定应用隐藏和敏感词。
+- 通知中心使用稳定 tag 更新去重、移除和快照恢复，独立于原有状态 Toast；不为每条通知启动新的 PowerShell 进程。
+- 增加协议、撤权竞态、容量上限、慢速认证和真实本地 socket 检查。反向控制与快捷回复留待后续阶段。
+
 ## 2.0.0-phase1（本地开发，未发布）
 
 - 增加熄屏投屏菜单与 `--screen-off on|off|toggle`，启动复用 scrcpy `--turn-screen-off`。

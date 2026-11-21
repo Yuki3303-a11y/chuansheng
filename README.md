@@ -1,10 +1,10 @@
 # 传声 · Transmit
 
-> 本地开发分支：**2.0.0-phase1**。尚未发布到 GitHub；线上 1.1.5 不变。阶段计划见 [2.0 开发记录](docs/TRANSMIT-2.0.md)。
+> 本地开发分支：**2.0.0-phase2**。尚未发布到 GitHub；线上 1.1.5 不变。阶段计划见 [2.0 开发记录](docs/TRANSMIT-2.0.md)。
 
 新增「熄屏投屏」：先勾选再开启画面，或在单路投屏时切换。复用 scrcpy 实体显示电源控制，切换不重启音视频进程；USB 投屏期间保持设备唤醒，关闭时由 scrcpy 恢复。多路画面请在各窗口使用 Alt+O / Alt+Shift+O。手机手动按电源键后，菜单勾选仍表示启动偏好，不是屏幕传感状态。
 
-本地构建：`./build.ps1 -Portable` → `Transmit-v2.0.0-phase1.exe`。Android 配套程序、通知同步与反向控制仍按后续阶段开发，不能把现有状态 Toast 当作手机通知。
+本地构建：`./build.ps1 -Portable` → `Transmit-v2.0.0-phase2.exe`。Android 配套程序及真实通知同步已加入，见 [Android 使用与构建](android/README.md)。反向控制与快捷回复仍按后续阶段开发。旧的状态 Toast 与手机通知是独立流程。
 
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x-512BD4)

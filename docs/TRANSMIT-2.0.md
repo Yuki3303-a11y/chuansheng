@@ -12,7 +12,7 @@ USB 通信采用 ADB reverse 到 Windows 回环 TCP，长度受限的 JSON 消�
 ## 顺序与验收
 
 - [x] 阶段 1 代码：屏幕启动参数、运行中菜单切换、退出恢复；回归测试、便携构建、真机可观测检查（详见记录；未完成的人工验收不视为通过）。
-- [ ] 阶段 2：APK、认证通道、NotificationListenerService、通知增删改、过滤与隐私处理。
+- [x] 阶段 2：APK、认证通道、NotificationListenerService、通知增删改、过滤与隐私处理。
 - [ ] 阶段 3：触摸板、Unicode 输入、音量/媒体、确认锁屏、固定快捷键与受限自定义组合。
 - [ ] 阶段 4：RemoteInput、断线恢复、权限撤销、UI、性能与整体回归。
 
@@ -38,3 +38,9 @@ USB 通信采用 ADB reverse 到 Windows 回环 TCP，长度受限的 JSON 消�
 真机：小米 HyperOS 3 / Android 16，经 USB 运行独立低帧率无音频投屏，未停止用户既有1.1.5音频会话。确认实体 powerMode=Off 时 Android Awake；聚焦后亮屏/熄屏成功，scrcpy PID 不变；正常关闭后实体输出恢复、stay_on_while_plugged_in 恢复原值。检查最初错误地读取逻辑 DisplayManager 状态，已改用 SurfaceFlinger；后台窗口聚焦拒绝路径也实测返回错误。scrcpy 提示旧运行时缺少可选 scrcpy.png，不影响渲染与验证。
 
 待人工验收：键鼠完整操作、音画连续性、物理拔线恢复、长时功耗/温度；多路自动运行时切换暂不提供。不能由上述状态探测推断这些项目通过。
+
+第二阶段实现：UsbProtocol / Cooperation / PhoneNotifications 与 android/ 原生 Kotlin 工程。Windows 回环 TCP、ADB reverse、双向 HMAC、DPAPI 配对密钥；当前一个 USB 配对。协议帧与快照有总量上限，撤销授权与通知写入共用锁；无 Root、无云端。手机确认配对、启动并由用户手动授予通知访问。
+
+第二阶段验证：APK 初次构建及5项 Kotlin 单元测试通过，安装到 Android16 成功。双方真实USB认证成功；手机通知快照12条、新合成通知后13条，Windows通知中心对应13条，同key更新没有增加条目。测试只输出计数，不记录个人通知正文。Windows 31项协作检查覆盖认证向量、真实回环socket、慢速帧截止、撤权竞态、去重/撤销/快照与500条容量。物理拔插仍需验收；测试窗口关闭/reverse规则撤销后的软件重连已观察成功。
+
+通知撤销真机检查：对唯一合成 shell 通知执行60秒 snooze，Windows 镜像及系统通知中心均从13回到12，证明真实 removed 事件的链路；此测试通知会在延后结束后恢复，可在手机划去。未触碰其他通知。
