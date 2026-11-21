@@ -15,6 +15,14 @@ class UsbService : Service() {
     @Volatile private var socket: Socket?=null
     @Volatile private var authenticated=false
     @Volatile private var notifications=false
+    @Volatile private var control=false
+    @Volatile private var lock=false
+    @Volatile var controlResult=""; private set
+    private val permissionGeneration=java.util.concurrent.atomic.AtomicLong()
+    private val pending=ConcurrentHashMap<String,Long>()
+    val canControl get() = running && authenticated && control
+    val canLock get() = canControl && lock
+    fun controlGeneration(): Long = permissionGeneration.get()
     private var reader: Thread?=null
     private val writer=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(256))
     private val timer=Executors.newSingleThreadScheduledExecutor()
@@ -22,8 +30,8 @@ class UsbService : Service() {
     private val writerSession=ThreadLocal<Socket>()
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (running) return START_NOT_STICKY
-        if (Settings.prefs(this).getString("token",null) == null) { stopSelf(); return START_NOT_STICKY }
+        if (running) return START_STICKY
+        if (!Settings.prefs(this).getBoolean("enabled",false) || Settings.prefs(this).getString("token",null) == null) { stopSelf(); return START_NOT_STICKY }
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("usb","USB 协作连接",NotificationManager.IMPORTANCE_LOW))
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
@@ -31,7 +39,7 @@ class UsbService : Service() {
         running=true; current=this
         reader=Thread({ connectLoop() },"usb-transport").also { it.start() }
         timer.scheduleAtFixedRate({ if (authenticated) enqueue { send(JSONObject().put("type","ping")) } },15,15,TimeUnit.SECONDS)
-        return START_NOT_STICKY
+        return START_STICKY
     }
     private fun enqueue(action: () -> Unit) {
         if (!running) return
@@ -42,13 +50,36 @@ class UsbService : Service() {
     private fun send(message: JSONObject) {
         synchronized(writeLock) { val active=socket ?: throw IOException("Disconnected"); if (writerSession.get() != null && writerSession.get() !== active) throw IOException("Stale session"); active.getOutputStream().apply { write(Wire.encode(message.toString())); flush() } }
     }
-    private fun disconnect() { authenticated=false; notifications=false; try { socket?.close() } catch (_: Exception) {}; writer.queue.clear() }
+    private fun disconnect() { authenticated=false; notifications=false; control=false; lock=false; permissionGeneration.incrementAndGet(); pending.clear(); controlResult=""; try { socket?.close() } catch (_: Exception) {}; writer.queue.clear() }
+    private fun permissions(message: JSONObject) {
+        permissionGeneration.incrementAndGet()
+        control=message.optBoolean("control",false); lock=message.optBoolean("lock",false)
+        notifications=message.optBoolean("notifications",false)
+        pending.clear(); controlResult=""
+    }
+    fun sendControl(message: JSONObject, expectedGeneration: Long=controlGeneration()): Boolean {
+        if (!canControl || expectedGeneration != controlGeneration() || (message.optString("action")=="lock" && !canLock)) return false
+        val created=SystemClock.elapsedRealtime()
+        enqueue {
+            if (canControl && expectedGeneration==controlGeneration() && SystemClock.elapsedRealtime()-created<=500 && (message.optString("action")!="lock" || canLock)) {
+                if (message.optString("action")!="move") {
+                    pending.entries.removeIf { SystemClock.elapsedRealtime()-it.value>10000 }
+                    if (pending.size>=64) return@enqueue
+                    pending[message.getString("id")]=SystemClock.elapsedRealtime()
+                    controlResult="已发送，等待电脑确认"
+                }
+                send(message)
+            }
+        }
+        return true
+    }
     private fun connectLoop() {
         var failures=0
         while (running) {
             try {
                 status="等待 USB 电脑连接"
                 val connection=Socket(); socket=connection
+                if (!running) { connection.close(); break }
                 connection.connect(InetSocketAddress("127.0.0.1",39871),5000); connection.soTimeout=5000; connection.tcpNoDelay=true
                 val token=Settings.prefs(this).getString("token",null) ?: break
                 val challenge=Wire.read(connection.getInputStream())
@@ -58,14 +89,15 @@ class UsbService : Service() {
                 send(JSONObject().put("type","auth").put("version",1).put("nonce",client).put("proof",Wire.proof(token,"phone",server,client)))
                 val ready=Wire.read(connection.getInputStream())
                 if (ready.optString("type") != "ready" || !Wire.verify(Wire.proof(token,"pc",server,client),ready.optString("proof"))) throw IOException("Authentication failed")
-                authenticated=true; notifications=ready.optBoolean("notifications",false); connection.soTimeout=45000
+                permissions(ready); authenticated=true; connection.soTimeout=45000
                 status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; failures=0
                 resync()
                 while (running && !connection.isClosed) {
                     val msg=Wire.read(connection.getInputStream())
                     when (msg.optString("type")) {
                         "pong" -> Unit
-                        "permissions" -> { notifications=msg.optBoolean("notifications",false); status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; resync() }
+                        "permissions" -> { permissions(msg); status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; resync() }
+                        "result" -> { if (pending.remove(msg.optString("id")) != null) controlResult=if(msg.optBoolean("ok",false)) "电脑已执行" else "电脑拒绝执行（权限、锁屏或输入限制）" }
                         else -> throw IOException("Unexpected message")
                     }
                 }

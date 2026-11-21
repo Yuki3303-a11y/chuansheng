@@ -62,16 +62,33 @@ namespace PhoneAudioTray {
                 Check(xml.SelectNodes("//text").Count == 3 && xml.InnerText.Contains("<script>"), "toast treats content as escaped data and strips invalid XML");
                 Check(PhoneToast.Tag(notice.Key).Length == 16 && PhoneToast.Tag(notice.Key) == PhoneToast.Tag(notice.Key), "stable bounded toast identity");
                 using (var entered = new ManualResetEventSlim()) using (var release = new ManualResetEventSlim()) {
+                    var connection = new TcpClient();
+                    typeof(Cooperation).GetField("client",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,connection);
+                    typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,true);
+                    var settings = (CooperationSettings)typeof(Cooperation).GetField("settings",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null); settings.Enabled=true;
                     Cooperation.Notifications.Sink = (action,item,silent) => { if (action == "upsert") { entered.Set(); release.Wait(3000); } };
                     Cooperation.UpdatePermissions(true,false,false,false);
                     var handle = typeof(Cooperation).GetMethod("Handle", BindingFlags.Static | BindingFlags.NonPublic);
-                    var delivery = Task.Run(() => handle.Invoke(null, new object[] { Notification("race","synthetic") }));
+                    var delivery = Task.Run(() => handle.Invoke(null, new object[] { Notification("race","synthetic"), connection, CancellationToken.None }));
                     Check(entered.Wait(2000), "concurrent delivery reached notification sink");
                     var revoke = Task.Run(() => Cooperation.UpdatePermissions(false,false,false,false));
                     release.Set(); Task.WaitAll(delivery,revoke);
                     Check(Cooperation.Notifications.Snapshot().Length == 0, "revocation serializes with inflight notification and leaves no content");
-                    handle.Invoke(null,new object[] { Notification("late","synthetic") });
+                    handle.Invoke(null,new object[] { Notification("late","synthetic"), connection, CancellationToken.None });
                     Check(Cooperation.Notifications.Snapshot().Length == 0, "post-revocation notification rejected");
+                    int injected=0;
+                    typeof(Cooperation).GetField("controls",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,new RemoteControl(a=>injected++));
+                    Cooperation.UpdatePermissions(true,true,false,true);
+                    typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,false);
+                    var controlMessage = UsbProtocol.Message("control"); controlMessage["action"]="lock"; controlMessage["id"]="stale";
+                    handle.Invoke(null,new object[]{controlMessage,connection,CancellationToken.None});
+                    Check(injected==0,"already received control cannot run after stop invalidates authentication");
+                    typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,true);
+                    using(var cancelled=new CancellationTokenSource()) { cancelled.Cancel(); handle.Invoke(null,new object[]{controlMessage,connection,cancelled.Token}); }
+                    Check(injected==0,"canceled session rejects already received control");
+                    Cooperation.UpdatePermissions(false,false,false,false);
+                    typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,false);
+                    connection.Close();
                 }
                 var listener = new TcpListener(IPAddress.Loopback,0); listener.Start();
                 try {

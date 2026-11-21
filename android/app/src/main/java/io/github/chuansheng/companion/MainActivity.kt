@@ -10,8 +10,9 @@ import android.widget.*
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var controlPanel: ControlPanel
     private val handler = Handler(Looper.getMainLooper())
-    private val refresh = object : Runnable { override fun run() { status.text = "配对：${Settings.prefs(this@MainActivity).getString("name", "未配对")}\n${UsbService.status}\n通知访问：${if (NotificationBridge.current != null) "已连接" else "未授权或尚未连接"}"; handler.postDelayed(this,1000) } }
+    private val refresh = object : Runnable { override fun run() { status.text = "配对：${Settings.prefs(this@MainActivity).getString("name", "未配对")}\n${UsbService.status}\n通知访问：${if (NotificationBridge.current != null) "已连接" else "未授权或尚未连接"}"; controlPanel.refresh(); handler.postDelayed(this,1000) } }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,40,24,24) }
@@ -27,11 +28,12 @@ class MainActivity : Activity() {
             if (Settings.prefs(this).getString("token",null) == null) Toast.makeText(this,"请先在电脑端发起配对",Toast.LENGTH_LONG).show()
             else {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),1)
-                startForegroundService(Intent(this,UsbService::class.java))
+                Settings.prefs(this).edit().putBoolean("enabled",true).commit(); startForegroundService(Intent(this,UsbService::class.java))
             }
         }
-        button("停止 USB 协作") { stopService(Intent(this,UsbService::class.java)) }
+        button("停止 USB 协作") { Settings.prefs(this).edit().putBoolean("enabled",false).commit(); stopService(Intent(this,UsbService::class.java)) }
         button("打开系统通知访问设置") { startActivity(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        controlPanel=ControlPanel(this); layout.addView(controlPanel)
         val hide = CheckBox(this).apply { text="隐藏所有通知标题和正文（推荐）"; isChecked=Settings.prefs(this@MainActivity).getBoolean("hide",true) }
         layout.addView(hide)
         hide.setOnCheckedChangeListener { _, checked ->
@@ -44,7 +46,7 @@ class MainActivity : Activity() {
             inputs[key]=EditText(this).apply { setText(Settings.prefs(this@MainActivity).getString(key,"")); maxLines=5; layout.addView(this) }
         }
         button("保存过滤规则") { val edit=Settings.prefs(this).edit(); inputs.forEach { (key,view) -> edit.putString(key,view.text.toString().take(16000)) }; edit.apply(); UsbService.current?.resync(); Toast.makeText(this,"已保存",Toast.LENGTH_SHORT).show() }
-        button("解除配对") { AlertDialog.Builder(this).setMessage("停止连接并删除手机上的配对密钥？").setNegativeButton("取消",null).setPositiveButton("解除") { _,_ -> stopService(Intent(this,UsbService::class.java)); Settings.prefs(this).edit().remove("token").remove("name").apply() }.show() }
+        button("解除配对") { AlertDialog.Builder(this).setMessage("停止连接并删除手机上的配对密钥？").setNegativeButton("取消",null).setPositiveButton("解除") { _,_ -> Settings.prefs(this).edit().putBoolean("enabled",false).commit(); stopService(Intent(this,UsbService::class.java)); Settings.prefs(this).edit().remove("token").remove("name").apply() }.show() }
         acceptPair(intent)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); acceptPair(intent) }
@@ -54,10 +56,11 @@ class MainActivity : Activity() {
         if (!Wire.hexValid(token)) { Toast.makeText(this,"配对请求无效",Toast.LENGTH_SHORT).show(); return }
         val name=source.getStringExtra("pair_name")?.take(128) ?: "USB 电脑"
         AlertDialog.Builder(this).setTitle("接受 USB 配对？").setMessage("电脑名称：$name\n\n仅在你刚从传声电脑端发起配对时接受。接受会替换现有配对；不会自动开启通知访问或协作。").setNegativeButton("拒绝",null).setPositiveButton("接受") { _,_ ->
-            stopService(Intent(this,UsbService::class.java))
+            Settings.prefs(this).edit().putBoolean("enabled",false).commit(); stopService(Intent(this,UsbService::class.java))
             Settings.prefs(this).edit().putString("token",token).putString("name",name).commit()
         }.show()
     }
-    override fun onResume() { super.onResume(); handler.post(refresh) }
+    override fun onResume() { super.onResume(); if(Settings.prefs(this).getBoolean("enabled",false) && Settings.prefs(this).contains("token")) startForegroundService(Intent(this,UsbService::class.java)); handler.post(refresh) }
     override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
 }
+
