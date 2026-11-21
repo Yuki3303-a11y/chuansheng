@@ -286,6 +286,9 @@ namespace PhoneAudioTray
                 case "screen":
                     return "video " + (Arg(a, 1) ?? "toggle");
 
+                case "screen-off":
+                    return "screen-off " + (Arg(a, 1) ?? "toggle");
+
                 case "mic":
                 case "monitor-mic":
                     return "monitor-mic " + (Arg(a, 1) ?? "toggle");
@@ -447,6 +450,11 @@ namespace PhoneAudioTray
                             foreach (var w in wifi) sb.AppendLine("  " + w);
                             return sb.ToString().TrimEnd();
                         }
+
+                    case "screen-off":
+                        if (arg != null && arg != "on" && arg != "off" && arg != "toggle")
+                            return "ERR 用法：--screen-off on|off|toggle";
+                        return Program.SetScreenOff(Decide(arg, Program.ScreenOff));
 
                     case "video":
                         {

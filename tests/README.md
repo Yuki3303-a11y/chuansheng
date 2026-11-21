@@ -1,5 +1,9 @@
 # 回归检查
 
+2.0 第一阶段新增 `ScreenPowerRegression`（16 项），包含启动参数、默认偏好、无窗口拒绝、多路拒绝、不重启及退出清理。
+
+`ScreenPowerDeviceCheck.cs` 是显式启用的真机检查入口，不在自动回归中执行：用与其余测试相同的源码和引用编译，`/main:PhoneAudioTray.ScreenPowerDeviceCheck`，运行时传入 scrcpy 目录与设备序列号。会临时唤醒手机、打开独立的无音频低帧率投屏、等待测试者聚焦窗口、检查 SurfaceFlinger 的实体电源状态和退出恢复。不会录制画面；原本休眠的设备在 finally 中恢复休眠。它不验证音画连续性、实际触控或物理 USB 拔线。
+
 需要 Windows、.NET Framework 4.x 和 PowerShell，无 NuGet 依赖。
 
 ```powershell

@@ -27,7 +27,7 @@ namespace PhoneAudioTray
 
     internal static class Program
     {
-        public const string AppVersion = "1.1.5";
+        public const string AppVersion = "2.0.0-phase1";
 
         public static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
         /// <summary>外部 scrcpy 目录（settings.txt 里的 scrcpyDir，或同级的 Scrcpy 文件夹）</summary>
@@ -87,6 +87,8 @@ namespace PhoneAudioTray
 
         public static readonly List<Session> Sessions = new List<Session>();
         public static bool AllowMultiple = false;
+        public static bool ScreenOff = false; // Desired setting / last request, not observed device power.
+        public static ToolStripMenuItem ScreenOffItem;
         public static bool ShowVideo = false;          // false=只要音频（无窗口）；true=音视频同一进程（同步）
         public static bool ClipboardSync = true;       // 文本剪贴板双向同步（scrcpy 默认开）
         public static bool WindowTopMost = false;      // 画面窗口是否置顶
@@ -255,6 +257,12 @@ namespace PhoneAudioTray
             VideoItem = new ToolStripMenuItem("显示手机画面（音视频同步）") { Checked = false };
             VideoItem.Click += (s, e) => SetShowVideo(!ShowVideo);
             menu.Items.Add(VideoItem);
+            ScreenOffItem = new ToolStripMenuItem("熄屏投屏（启动设置／发送请求）");
+            ScreenOffItem.Click += (s, e) => {
+                var result = SetScreenOff(!ScreenOff);
+                Toast.Show("熄屏投屏", result);
+            };
+            menu.Items.Add(ScreenOffItem);
 
             TopItem = new ToolStripMenuItem("画面窗口置顶") { Checked = false };
             var topItem = TopItem;
@@ -783,6 +791,27 @@ namespace PhoneAudioTray
             Toast.Show(want ? "画面已开启" : "画面已关闭", want ? "音视频同步输出中" : "已切换为仅音频");
         }
 
+        public static string SetScreenOff(bool want)
+        {
+            List<Session> videos;
+            lock (Sessions) videos = Sessions.Where(s => s.IsVideo && !s.IsMic).ToList();
+            // SendInput targets the foreground input queue; switching several windows
+            // rapidly cannot guarantee the previous shortcut has been consumed.
+            if (videos.Count > 1)
+                return "ERR 多路画面运行时不发送屏幕快捷键；请逐个聚焦画面，按 Alt+O 熄屏／Alt+Shift+O 亮屏，或停止投屏后修改启动设置";
+            int sent = 0;
+            foreach (var video in videos) {
+                var result = ScreenPower.Request(video, want);
+                if (result.StartsWith("ERR", StringComparison.Ordinal))
+                    return result + (sent > 0 ? "；已有 " + sent + " 路收到请求，启动设置未更改" : "；启动设置未更改");
+                sent++;
+            }
+            ScreenOff = want;
+            if (ScreenOffItem != null) ScreenOffItem.Checked = want;
+            return sent == 0 ? "OK 已设置下次投屏" + (want ? "熄屏" : "不自动熄屏") + "（仅音频不受影响）"
+                : "OK 已向 " + sent + " 路画面发送" + (want ? "熄屏" : "亮屏") + "请求（实际状态请查看手机）";
+        }
+
 
         public static void SetClipboardSync(bool want)
         {
@@ -857,6 +886,7 @@ namespace PhoneAudioTray
                 "",
                 "开关（on / off / 省略=切换）",
                 "  --video on|off              画面窗口（开画面时自动带麦克风）",
+                "  --screen-off on|off         熄屏投屏设置／运行中发送请求，不重启音视频",
                 "  --monitor-mic on|off        监听手机麦克风（默认关，与画面独立）",
                 "  --share-mic on|off          共享手机麦克风（默认关，开画面时自动跟随）",
                 "  --clipboard on|off          剪贴板同步（重启当前连接生效）",
@@ -1097,6 +1127,7 @@ namespace PhoneAudioTray
                 }
 
                 if (!ClipboardSync) scrcpyArgs += " --no-clipboard-autosync";
+                scrcpyArgs += ScreenPower.LaunchArguments(ShowVideo, ScreenOff);
 
                 var psi = new ProcessStartInfo(ScrcpyExe, scrcpyArgs)
                 {
@@ -1118,10 +1149,9 @@ namespace PhoneAudioTray
                 lock (Sessions) Sessions.Add(session);
                 p.Exited += (s, e) =>
                 {
-                    Session gone;
+                    Session gone = session;
                     lock (Sessions)
                     {
-                        gone = Sessions.FirstOrDefault(x => x.Proc == p);
                         Sessions.RemoveAll(x => x.Proc == p);
                     }
 
@@ -1371,7 +1401,16 @@ namespace PhoneAudioTray
         {
             try { s.KilledByUs = true; } catch { }
             lock (Sessions) Sessions.Remove(s);
-            try { if (s.Proc != null && !s.Proc.HasExited) { s.Proc.Kill(); s.Proc.WaitForExit(5000); } } catch { }
+            try {
+                if (s.Proc != null && !s.Proc.HasExited) {
+                    // Give scrcpy its normal shutdown path first; its device cleanup also
+                    // handles control-socket loss if the desktop process must be killed.
+                    if (!s.IsVideo || !s.Proc.CloseMainWindow() || !s.Proc.WaitForExit(1500)) {
+                        if (!s.Proc.HasExited) s.Proc.Kill();
+                        s.Proc.WaitForExit(5000);
+                    }
+                }
+            } catch { }
             try { if (s.Proc != null) s.Proc.Dispose(); } catch { }
         }
 
