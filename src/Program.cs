@@ -23,11 +23,14 @@ namespace PhoneAudioTray
         public bool IsVideo;        // 这一路是不是"画面+音频"模式
         public bool IsMic;          // 这一路是不是"手机麦克风"
         public bool KilledByUs;     // 是不是我们主动停的（区别于用户关窗口）
+        public bool RestoringUsb;
     }
 
     internal static class Program
     {
-        public const string AppVersion = "2.0.0-phase5";
+        public const string AppVersion = "2.0.0-phase6";
+        private static bool usbTetherInProgress;
+        private static int sessionRevision;
 
         public static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
         /// <summary>外部 scrcpy 目录（settings.txt 里的 scrcpyDir，或同级的 Scrcpy 文件夹）</summary>
@@ -228,8 +231,8 @@ namespace PhoneAudioTray
             connect.DropDownItems.Add("WiFi 连接…", null, (s, e) => ShowConnectDialog(true));
             connect.DropDownItems.Add("配对新设备…（首次连某台手机用）", null, (s, e) => ShowPairDialog());
             var tether = new ToolStripMenuItem("USB 网络共享");
-            tether.DropDownItems.Add("启用 USB 网络共享", null, (s, e) => RunUsbTetherAction(tether, UsbTether.Enable));
-            tether.DropDownItems.Add("打开手机共享设置", null, (s, e) => RunUsbTetherAction(tether, UsbTether.OpenSettings));
+            tether.DropDownItems.Add("启用 USB 网络共享", null, async (s, e) => await RunUsbTetherAction(null, true));
+            tether.DropDownItems.Add("打开手机共享设置", null, async (s, e) => await RunUsbTetherAction(null, false));
             connect.DropDownItems.Add(tether);
             menu.Items.Add(connect);
             menu.Items.Add("USB 双向协作…", null, (s, e) => Cooperation.ShowDialog());
@@ -378,25 +381,73 @@ namespace PhoneAudioTray
             cmdTimer.Start();
         }
 
-        private static async void RunUsbTetherAction(ToolStripMenuItem menu, Func<string> action)
+        internal static async Task RunUsbTetherAction(IWin32Window owner, bool enable)
         {
-            menu.Enabled = false;
-            menu.Text = "USB 网络共享（处理中…）";
+            if (usbTetherInProgress) return;
+            usbTetherInProgress = true;
             try
             {
-                var result = await Task.Run(action);
+                var result = enable ? await EnableUsbTether() : await Task.Run(() => UsbTether.OpenSettings());
                 if (result != null)
-                    MessageBox.Show(result, "USB 网络共享", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(owner, result, "USB 网络共享", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, "USB 网络共享", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(owner, ex.Message, "USB 网络共享", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
-                menu.Text = "USB 网络共享";
-                menu.Enabled = true;
+                usbTetherInProgress = false;
             }
+        }
+
+        private static async Task<string> EnableUsbTether()
+        {
+            var serial = await Task.Run(() => UsbTether.UsbSerial());
+            Session previous;
+            lock (Sessions)
+            {
+                previous = Sessions.FirstOrDefault(s => s.Serial == serial && !s.IsMic);
+                if (previous != null) previous.RestoringUsb = true;
+            }
+            var revision = sessionRevision;
+            string result = null;
+            Exception error = null;
+            try { result = await Task.Run(() => UsbTether.Enable(serial)); }
+            catch (Exception ex) { error = ex; }
+
+            var restored = previous == null ? null : await RestoreUsbSession(previous, revision);
+            if (error != null) throw new InvalidOperationException(error.Message + restored, error);
+            return result + restored;
+        }
+
+        private static async Task<string> RestoreUsbSession(Session previous, int revision)
+        {
+            // Give scrcpy time to report transport loss after the gadget changes configuration.
+            await Task.Delay(1000);
+            lock (Sessions)
+            {
+                if (Sessions.Contains(previous))
+                {
+                    previous.RestoringUsb = false;
+                    return null;
+                }
+            }
+            var clock = Stopwatch.StartNew();
+            var prefix = "-s " + Transfer.Arg(previous.Serial) + " ";
+            while (revision == sessionRevision && clock.ElapsedMilliseconds < 10000)
+            {
+                var state = await Task.Run(() => RunAdb(prefix + "get-state", 1500));
+                if (revision != sessionRevision) return null;
+                if (state.Trim() == "device")
+                {
+                    if (StartSession(previous.Serial, previous.Mode, false, false))
+                        return "\r\n原 USB 音视频会话已自动恢复。";
+                    break;
+                }
+                await Task.Delay(500);
+            }
+            return revision == sessionRevision ? "\r\n未能恢复原 USB 会话，请重新连接手机。" : null;
         }
 
         // ---------- adb ----------
@@ -1153,6 +1204,7 @@ namespace PhoneAudioTray
                 return true;
             }
 
+            sessionRevision++;
             if (!AllowMultiple && hadSessions) StopAllSessions(false);
 
             Process p = null;
@@ -1206,11 +1258,12 @@ namespace PhoneAudioTray
 
                     var wasVideo = gone != null && gone.IsVideo;
                     var byUs = gone != null && gone.KilledByUs;
+                    var restoringUsb = gone != null && gone.RestoringUsb;
 
                     Post(() =>
                     {
                         UpdateStatus();
-                        HandleSessionExit(serial, mode, wasVideo, byUs);
+                        if (!restoringUsb) HandleSessionExit(serial, mode, wasVideo, byUs);
                     });
                     p.Dispose();
                 };
@@ -1425,6 +1478,7 @@ namespace PhoneAudioTray
         // ---------- 停止 ----------
         public static void StopLatest()
         {
+            sessionRevision++;
             Session last;
             List<Session> related;
             lock (Sessions) {
@@ -1438,6 +1492,7 @@ namespace PhoneAudioTray
 
         public static void StopAllSessions(bool notify = true)
         {
+            sessionRevision++;
             List<Session> copy;
             lock (Sessions) copy = Sessions.ToList();
             foreach (var s in copy) Kill(s);

@@ -494,7 +494,13 @@ namespace PhoneAudioTray
                     Process.Start("explorer.exe", Transfer.Arg(UsbFiles.ReceiveDirectory));
                 } catch (Exception ex) { MessageBox.Show(this, ex.Message, "接收目录"); }
             };
-            top.Controls.AddRange(new Control[] { pair, pause, forget }); top.SetFlowBreak(forget, true);
+            var tether = new Button { Text = "启用 USB 网络共享", AutoSize = true };
+            tether.Click += async (s,e) => {
+                tether.Enabled = false;
+                try { await Program.RunUsbTetherAction(this, true); }
+                finally { if (!IsDisposed) tether.Enabled = true; }
+            };
+            top.Controls.AddRange(new Control[] { pair, pause, forget, tether }); top.SetFlowBreak(tether, true);
             top.Controls.AddRange(new Control[] { notifications, reply }); top.SetFlowBreak(reply, true);
             top.Controls.AddRange(new Control[] { control, allowLock }); top.SetFlowBreak(allowLock, true);
             top.Controls.AddRange(new Control[] { files, offerFile, cancelFile, openReceived });

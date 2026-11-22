@@ -29,6 +29,11 @@ class UsbService : Service() {
     private var reader: Thread?=null
     private val writer=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(256))
     private val timer=Executors.newSingleThreadScheduledExecutor()
+    private val notificationWakeLock by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TransmitUsb:notifications")
+            .apply { setReferenceCounted(false) }
+    }
     private val fileWorker = Executors.newSingleThreadExecutor()
     private val fileSessionLock = Any()
     @Volatile internal var fileSession: UsbFileSession? = null; private set
@@ -37,7 +42,7 @@ class UsbService : Service() {
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (running) return START_STICKY
-        if (!Settings.prefs(this).getBoolean("enabled",false) || Settings.prefs(this).getString("token",null) == null) { stopSelf(); return START_NOT_STICKY }
+        if (!UsbBackground.enabled(this)) { stopSelf(); return START_NOT_STICKY }
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("usb","USB 协作连接",NotificationManager.IMPORTANCE_LOW))
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
@@ -49,7 +54,24 @@ class UsbService : Service() {
         reader=Thread({ connectLoop() },"usb-transport").also { it.start() }
         timer.scheduleWithFixedDelay({ if (authenticated) enqueue { send(JSONObject().put("type","ping")) } },15,15,TimeUnit.SECONDS)
         timer.scheduleWithFixedDelay({ fileSession?.expireDownload() },5,5,TimeUnit.SECONDS)
+        timer.scheduleWithFixedDelay({
+            updateNotificationWakeLock(renew = true)
+            if (running && authenticated && notifications && UsbBackground.enabled(this)) {
+                NotificationBridge.requestRebindIfGranted(this)
+            }
+        },15,30,TimeUnit.SECONDS)
         return START_STICKY
+    }
+
+    @Synchronized private fun updateNotificationWakeLock(renew: Boolean = false) {
+        val needed = running && authenticated && notifications && NotificationBridge.current != null &&
+            UsbBackground.enabled(this) && UsbBackground.batteryExempt(this)
+        if (needed) {
+            // Renew while connected. Android releases it if the watchdog stops running.
+            if (renew || !notificationWakeLock.isHeld) notificationWakeLock.acquire(90000L)
+        } else if (notificationWakeLock.isHeld) {
+            notificationWakeLock.release()
+        }
     }
     private fun enqueue(action: () -> Unit) {
         if (!running) return
@@ -91,6 +113,7 @@ class UsbService : Service() {
     }
     private fun disconnect() {
         authorizationGate.change { authenticated=false; notifications=false; control=false; lock=false; reply=false; pending.clear(); controlResult="" }
+        updateNotificationWakeLock()
         try { socket?.close() } catch (_: Exception) {}
         synchronized(fileSessionLock) { fileSession.also { fileSession = null }?.close() }
         writer.queue.clear()
@@ -173,8 +196,8 @@ class UsbService : Service() {
             if (running) try { Thread.sleep(longArrayOf(1000,2000,4000,8000,15000)[failures.coerceAtMost(4)]); failures++ } catch (_: InterruptedException) { break }
         }
     }
-    fun listenerLost() { authorizationGate.change {}; enqueue { send(JSONObject().put("type","listener").put("enabled",false)) } }
-    fun resync() { authorizationGate.change {}; enqueue {
+    fun listenerLost() { authorizationGate.change {}; updateNotificationWakeLock(); enqueue { send(JSONObject().put("type","listener").put("enabled",false)) } }
+    fun resync() { authorizationGate.change {}; updateNotificationWakeLock(); enqueue {
         val listener=NotificationBridge.current
         var available=listener != null
         val active=if (notifications && listener != null) try { listener.activeNotifications.orEmpty() } catch (_: SecurityException) { available=false; emptyArray() } else emptyArray()

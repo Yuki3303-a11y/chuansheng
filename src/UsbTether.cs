@@ -35,7 +35,7 @@ namespace PhoneAudioTray
             return null;
         }
 
-        private static string UsbSerial()
+        internal static string UsbSerial()
         {
             try { return Cooperation.UsbSerial(); }
             catch (IOException)
@@ -44,9 +44,9 @@ namespace PhoneAudioTray
             }
         }
 
-        internal static string Enable()
+        internal static string Enable(string serial)
         {
-            var prefix = "-s " + Transfer.Arg(UsbSerial()) + " ";
+            var prefix = "-s " + Transfer.Arg(serial) + " ";
             if (FindTetheredInterface(Program.RunAdb(prefix + StatusCommand, 2000)) != null) return ActiveMessage;
 
             // Switching the USB gadget can interrupt this command and temporarily remove its ADB transport.

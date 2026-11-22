@@ -5,6 +5,7 @@ import android.content.*
 import android.os.*
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings as SystemSettings
 import android.text.TextUtils
 import android.widget.*
@@ -57,6 +58,16 @@ class MainActivity : Activity() {
             }
         }
         button("停止 USB 协作") { UsbService.authorizationGate.change { Settings.prefs(this).edit().putBoolean("enabled",false).commit() }; stopService(Intent(this,UsbService::class.java)) }
+        button("熄屏通知 · 电池设置") {
+            val details = Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+            if (UsbBackground.batteryExempt(this)) {
+                startActivity(details)
+            } else {
+                val allow = Intent(SystemSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, details.data)
+                try { startActivity(allow) } catch (_: ActivityNotFoundException) { startActivity(details) }
+            }
+        }
+        label("如熄屏后收不到通知，请允许传声在后台运行。HyperOS 如仍中断，可在传声的系统应用设置中开启「后台自启动」，并将省电策略设为「无限制」。")
         section=sections[2]
         label("通知仅同步到已配对的 USB 电脑。回复还需要电脑端单独授权；隐私隐藏内容或手机锁屏时禁止回复。")
         button("打开系统通知访问设置") { startActivity(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
@@ -137,6 +148,6 @@ class MainActivity : Activity() {
             UsbService.authorizationGate.change { Settings.prefs(this).edit().putString("token",token).putString("name",name).commit() }
         }.show()
     }
-    override fun onResume() { super.onResume(); if(Settings.prefs(this).getBoolean("enabled",false) && Settings.prefs(this).contains("token")) startForegroundService(Intent(this,UsbService::class.java)); handler.post(refresh) }
+    override fun onResume() { super.onResume(); UsbBackground.restore(this); handler.post(refresh) }
     override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
 }

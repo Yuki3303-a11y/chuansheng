@@ -2,16 +2,51 @@ package io.github.chuansheng.companion
 
 import android.service.notification.*
 import android.app.*
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings as SystemSettings
 import org.json.JSONObject
 
 class NotificationBridge : NotificationListenerService() {
-    companion object { @Volatile var current: NotificationBridge? = null; private set }
-    override fun onListenerConnected() { UsbService.authorizationGate.change { current=this }; UsbService.current?.resync() }
-    override fun onListenerDisconnected() { UsbService.authorizationGate.change { current=null }; UsbService.current?.listenerLost() }
-    override fun onDestroy() { UsbService.authorizationGate.change { if (current === this) current=null }; UsbService.current?.listenerLost(); super.onDestroy() }
+    companion object {
+        @Volatile var current: NotificationBridge? = null; private set
+
+        internal fun requestRebindIfGranted(context: Context) {
+            if (current != null) return
+            val component = ComponentName(context, NotificationBridge::class.java)
+            val granted = if (Build.VERSION.SDK_INT >= 27) {
+                context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(component)
+            } else {
+                SystemSettings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+                    ?.split(':')?.any { ComponentName.unflattenFromString(it) == component } == true
+            }
+            if (granted) {
+                try { requestRebind(component) } catch (_: SecurityException) { /* Access revoked concurrently. */ }
+            }
+        }
+    }
+
+    override fun onListenerConnected() {
+        UsbService.authorizationGate.change { current=this }
+        val service = UsbService.current
+        if (service != null) service.resync()
+        else if (UsbBackground.batteryExempt(this)) UsbBackground.restore(this)
+    }
+
+    private fun listenerEnded() {
+        var wasCurrent = false
+        UsbService.authorizationGate.change {
+            wasCurrent = current === this
+            if (wasCurrent) current = null
+        }
+        if (wasCurrent) UsbService.current?.listenerLost()
+    }
+
+    override fun onListenerDisconnected() { listenerEnded() }
+    override fun onDestroy() { listenerEnded(); super.onDestroy() }
     override fun onNotificationPosted(sbn: StatusBarNotification) { UsbService.current?.posted(sbn) }
     override fun onNotificationRemoved(sbn: StatusBarNotification) { UsbService.current?.removed(sbn.key) }
 
