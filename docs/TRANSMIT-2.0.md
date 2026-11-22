@@ -54,3 +54,5 @@ USB 通信采用 ADB reverse 到 Windows 回环 TCP，长度受限的 JSON 消�
 2.0.0-phase4.2 修复 Windows 横幅时间戳。实机 USB 合成通知在旧版 Windows 通知中心存有正确标题和正文，但 `displayTimestamp` 使用七位小数，符合 Windows 通知渲染已知的通用文案回退问题。新版只在 Toast XML 使用整秒 UTC，协议时间仍保留毫秒。将真实 USB 合成通知仅替换时间格式后重新提交给 WinRT，核对原应用、标题、正文和整秒时间均在。Windows 完整默认回归（协作 63 项）及便携包校验通过。参考 [Windows Community Toolkit 的兼容性记录](https://github.com/CommunityToolkit/WindowsCommunityToolkit/issues/1073)。
 
 Android 0.4.2-local 增加应用选择器和分组控制界面。首次安装测试发现控制页视图被误加为自己的子视图，导致启动栈溢出，已修复。修正版覆盖安装并冷启动成功，实机验证四个控制页切换、组合编辑入口、应用列表加载、勾选、搜索，以及取消后配置一致。Android 14 项单元测试、lint 和 APK 签名校验通过。本轮界面测试没有发送桌面控制指令。
+
+2.0.0-phase5 / Android 0.5.0-local。HyperOS 3 真机运行成品 USB 网络共享命令，Android 报告 `rndis0` 已共享，Windows 列出状态为 Up 的 Remote NDIS 网卡。验证范围是网卡和手机共享状态，未探测公网。关闭共享后恢复了 ADB 和原音频连接。实测保持同一 USB 设备在线时移除协作的 reverse 规则，空闲侦测会自动创建新规则，手机重新连接，音频进程仍运行。双向文件实机使用手机系统选择器和隔离电脑目录，各用合成二进制文件做 SHA-256 校验，结果一致。已核对真实资源管理器注册项，调用同一入口成功推送带中文、空格、& 和 % 的文件并核对哈希。Windows 回归（含桌面检查）、便携包校验、Android 21 项单元测试及 lint 通过。

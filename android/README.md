@@ -2,7 +2,7 @@
 
 Kotlin 原生界面，Android 8+；目标 Android 16。通知与协作均不需要 Root。仅连接手机回环地址，经已授权 USB ADB reverse 到 Windows，不使用云账号。
 
-当前本地版本 `0.4.2-local`（versionCode 4）提供可搜索的通知应用列表。控制面板分为鼠标、输入、媒体和快捷四页，默认打开大触控板。使用细节见 [使用说明](../docs/ANDROID-USAGE.md)。
+当前本地版本 `0.5.0-local`（versionCode 5）。新增「文件」页，可用系统文件选择器发送手机文件或领取电脑共享的一个文件。使用细节见 [使用说明](../docs/ANDROID-USAGE.md)。
 
 构建需 JDK17、Android API36/Build Tools36.0.0：
 

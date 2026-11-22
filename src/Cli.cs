@@ -127,6 +127,9 @@ namespace PhoneAudioTray
 
     internal static class Cli
     {
+        internal const string ExplorerSendCommand = "explorer-send";
+        internal const string ExplorerSendOption = "--" + ExplorerSendCommand;
+
         [DllImport("kernel32.dll")]
         private static extern bool AttachConsole(int processId);
         private const int ATTACH_PARENT_PROCESS = -1;
@@ -188,6 +191,41 @@ namespace PhoneAudioTray
                 File.AppendAllText(log, DateTime.Now.ToString("HH:mm:ss") + "  " + s + Environment.NewLine, Encoding.UTF8);
             }
             catch { }
+        }
+
+        internal static string BuildExplorerPushCommand(string[] args)
+        {
+            if (args.Length != 2 || string.IsNullOrWhiteSpace(args[1])) return null;
+            try
+            {
+                var path = Path.GetFullPath(args[1]);
+                return File.Exists(path) ? ExplorerSendCommand + " " + path : null;
+            }
+            catch (ArgumentException) { return null; }
+            catch (IOException) { return null; }
+            catch (NotSupportedException) { return null; }
+        }
+
+        internal static bool TryRunExplorerSend(string[] args)
+        {
+            if (args == null || args.Length == 0 ||
+                !string.Equals(args[0], ExplorerSendOption, StringComparison.OrdinalIgnoreCase)) return false;
+
+            var command = BuildExplorerPushCommand(args);
+            string error = null;
+            if (command == null)
+                error = "请选择一个可访问的本地文件。";
+            else if (!Ipc.IsRunning())
+                error = "传声还没有运行。请先启动传声，再发送文件。";
+            else
+            {
+                var result = Ipc.Send(command);
+                if (result.StartsWith("ERR ", StringComparison.Ordinal)) error = result.Substring(4);
+                else if (!result.StartsWith("OK ", StringComparison.Ordinal)) error = result;
+            }
+            if (error != null)
+                MessageBox.Show(error, "传声 · 发送到手机", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return true;
         }
 
         /// <summary>有参数就按命令行处理；返回 true 表示本次运行只是发命令，处理完应退出</summary>
@@ -525,11 +563,12 @@ namespace PhoneAudioTray
                         }
 
                     case "push":
+                    case Cli.ExplorerSendCommand:
                         {
                             var path = arg;
                             if (string.IsNullOrEmpty(path) || !File.Exists(path))
                                 return "ERR 找不到文件：" + (path ?? "（没给路径）");
-                            return Program.CliPush(path);
+                            return Program.CliPush(path, cmd == Cli.ExplorerSendCommand);
                         }
 
                     case "pull":

@@ -6,14 +6,17 @@ import android.os.*
 import android.Manifest
 import android.content.pm.PackageManager
 import android.provider.Settings as SystemSettings
+import android.text.TextUtils
 import android.widget.*
 import android.view.View
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var controlPanel: ControlPanel
+    private lateinit var filePanel: FilePanel
+    private var selectedTab = 0
     private val handler = Handler(Looper.getMainLooper())
-    private val refresh = object : Runnable { override fun run() { status.text = "配对：${Settings.prefs(this@MainActivity).getString("name", "未配对")}\n${UsbService.status}\n通知访问：${if (NotificationBridge.current != null) "已连接" else "未授权或尚未连接"}"; controlPanel.refresh(); handler.postDelayed(this,1000) } }
+    private val refresh = object : Runnable { override fun run() { status.text = "配对：${Settings.prefs(this@MainActivity).getString("name", "未配对")}\n${UsbService.status}\n通知访问：${if (NotificationBridge.current != null) "已连接" else "未授权或尚未连接"}"; controlPanel.refresh(); filePanel.refresh(); handler.postDelayed(this,1000) } }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,40,24,24) }
@@ -26,11 +29,25 @@ class MainActivity : Activity() {
         label("传声 · USB 协作")
         status = TextView(this); layout.addView(status)
         val tabs=LinearLayout(this); layout.addView(tabs)
-        val sections=List(3) { LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; visibility=View.GONE; layout.addView(this) } }
-        listOf("连接","电脑控制","通知与隐私").forEachIndexed { index,title ->
-            tabs.addView(Button(this).apply { text=title; setOnClickListener { sections.forEachIndexed { i,view -> view.visibility=if(i==index) View.VISIBLE else View.GONE } } },LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+        val sections=List(4) { LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; visibility=View.GONE; layout.addView(this) } }
+        fun showTab(index: Int) {
+            selectedTab = index
+            sections.forEachIndexed { position, view -> view.visibility = if (position == index) View.VISIBLE else View.GONE }
         }
-        section=sections[0]; section.visibility=View.VISIBLE
+        listOf("连接","电脑控制","通知与隐私","文件").forEachIndexed { index,title ->
+            tabs.addView(Button(this).apply {
+                text = title
+                textSize = 14f
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.END
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(2, paddingTop, 2, paddingBottom)
+                setOnClickListener { showTab(index); if (index == 3) filePanel.refresh() }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        showTab(state?.getInt("tab")?.coerceIn(sections.indices) ?: 0)
+        section=sections[0]
         label("仅通过 USB ADB 回环通道连接电脑。默认隐藏所有标题和正文，不保存通知历史。请只接受你刚在电脑端发起的配对。")
         button("开始 USB 协作") {
             if (Settings.prefs(this).getString("token",null) == null) Toast.makeText(this,"请先在电脑端发起配对",Toast.LENGTH_LONG).show()
@@ -44,6 +61,8 @@ class MainActivity : Activity() {
         label("通知仅同步到已配对的 USB 电脑。回复还需要电脑端单独授权；隐私隐藏内容或手机锁屏时禁止回复。")
         button("打开系统通知访问设置") { startActivity(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         controlPanel=ControlPanel(this); sections[1].addView(controlPanel)
+        filePanel = FilePanel(this, lastNonConfigurationInstance as? FileSelection)
+        sections[3].addView(filePanel)
         val hide = CheckBox(this).apply { text="隐藏所有通知标题和正文（推荐）"; isChecked=Settings.prefs(this@MainActivity).getBoolean("hide",true) }
         section.addView(hide)
         hide.setOnCheckedChangeListener { _, checked ->
@@ -96,6 +115,16 @@ class MainActivity : Activity() {
         section=sections[0]
         button("解除配对") { AlertDialog.Builder(this).setMessage("停止连接并删除手机上的配对密钥？").setNegativeButton("取消",null).setPositiveButton("解除") { _,_ -> UsbService.authorizationGate.change { Settings.prefs(this).edit().putBoolean("enabled",false).commit() }; stopService(Intent(this,UsbService::class.java)); UsbService.authorizationGate.change { Settings.prefs(this).edit().remove("token").remove("name").apply() } }.show() }
         acceptPair(intent)
+    }
+    override fun onSaveInstanceState(state: Bundle) {
+        state.putInt("tab", selectedTab)
+        super.onSaveInstanceState(state)
+    }
+    @Deprecated("Retains the in-memory picker session across configuration changes")
+    override fun onRetainNonConfigurationInstance(): Any? = filePanel.pending
+    @Deprecated("Used for returning Android system document selections")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!filePanel.result(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); acceptPair(intent) }
     private fun acceptPair(source: Intent) {

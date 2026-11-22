@@ -29,6 +29,9 @@ class UsbService : Service() {
     private var reader: Thread?=null
     private val writer=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(256))
     private val timer=Executors.newSingleThreadScheduledExecutor()
+    private val fileWorker = Executors.newSingleThreadExecutor()
+    private val fileSessionLock = Any()
+    @Volatile internal var fileSession: UsbFileSession? = null; private set
     private val writeLock=Any()
     private val writerSession=ThreadLocal<Socket>()
     override fun onBind(intent: Intent?) = null
@@ -45,6 +48,7 @@ class UsbService : Service() {
         screenReceiverRegistered=true
         reader=Thread({ connectLoop() },"usb-transport").also { it.start() }
         timer.scheduleWithFixedDelay({ if (authenticated) enqueue { send(JSONObject().put("type","ping")) } },15,15,TimeUnit.SECONDS)
+        timer.scheduleWithFixedDelay({ fileSession?.expireDownload() },5,5,TimeUnit.SECONDS)
         return START_STICKY
     }
     private fun enqueue(action: () -> Unit) {
@@ -54,9 +58,43 @@ class UsbService : Service() {
         catch (_: RejectedExecutionException) { disconnect() } // Bounded queue: reconnect and resnapshot instead of retaining notification history.
     }
     private fun send(message: JSONObject) {
-        synchronized(writeLock) { val active=socket ?: throw IOException("Disconnected"); if (writerSession.get() != null && writerSession.get() !== active) throw IOException("Stale session"); active.getOutputStream().apply { write(Wire.encode(message.toString())); flush() } }
+        synchronized(writeLock) { val active=socket ?: throw IOException("Disconnected"); if (writerSession.get() != null && writerSession.get() !== active) throw IOException("Stale session"); writeFrame(active, message.toString()) }
     }
-    private fun disconnect() { authorizationGate.change { authenticated=false; notifications=false; control=false; lock=false; reply=false; pending.clear(); controlResult="" }; try { socket?.close() } catch (_: Exception) {}; writer.queue.clear() }
+    private fun writeFrame(connection: Socket, json: String) {
+        connection.getOutputStream().apply { write(Wire.encode(json)); flush() }
+    }
+    private fun sendFile(connection: Socket, session: UsbFileSession, message: JSONObject, allowed: () -> Boolean): Boolean {
+        val json = message.toString()
+        // Android's JSON writer escapes '/', which can double the length of a Base64 chunk.
+        val payload = if (message.opt("type") == "file_chunk") json.replace("\\/", "/") else json
+        return try {
+            synchronized(writeLock) {
+                if (!running || !authenticated || socket !== connection || fileSession !== session || !allowed()) return false
+                writeFrame(connection, payload)
+            }
+            true
+        } catch (_: IOException) {
+            runCatching { connection.close() }
+            false
+        }
+    }
+    private fun filePermission(connection: Socket, allowed: Boolean) {
+        synchronized(fileSessionLock) {
+            if (!allowed || !running || !authenticated || socket !== connection || connection.isClosed) {
+                fileSession.also { fileSession = null }?.close()
+            } else if (fileSession == null) {
+                lateinit var session: UsbFileSession
+                session = UsbFileSession(fileWorker, ::enqueue) { message, active -> sendFile(connection, session, message, active) }
+                fileSession = session
+            }
+        }
+    }
+    private fun disconnect() {
+        authorizationGate.change { authenticated=false; notifications=false; control=false; lock=false; reply=false; pending.clear(); controlResult="" }
+        try { socket?.close() } catch (_: Exception) {}
+        synchronized(fileSessionLock) { fileSession.also { fileSession = null }?.close() }
+        writer.queue.clear()
+    }
     private fun permissions(message: JSONObject) { authorizationGate.change {
         control=message.optBoolean("control",false); lock=message.optBoolean("lock",false)
         notifications=message.optBoolean("notifications",false)
@@ -111,10 +149,11 @@ class UsbService : Service() {
                 val server=challenge.optString("nonce")
                 if (challenge.optString("type") != "challenge" || challenge.optInt("version") != 1 || !Wire.hexValid(server)) throw IOException("Handshake rejected")
                 val client=Wire.nonce()
-                send(JSONObject().put("type","auth").put("version",1).put("nonce",client).put("proof",Wire.proof(token,"phone",server,client)))
+                send(JSONObject().put("type","auth").put("version",1).put("nonce",client).put("proof",Wire.proof(token,"phone",server,client)).put("files",true))
                 val ready=Wire.read(connection,5000)
                 if (ready.optString("type") != "ready" || !Wire.verify(Wire.proof(token,"pc",server,client),ready.optString("proof"))) throw IOException("Authentication failed")
                 permissions(ready); authorizationGate.change { authenticated=true }; connection.soTimeout=45000
+                filePermission(connection, ready.opt("files") == true)
                 status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; failures=0
                 resync()
                 val replyIds=ReplyIds()
@@ -122,9 +161,10 @@ class UsbService : Service() {
                     val msg=Wire.read(connection,45000)
                     when (msg.optString("type")) {
                         "pong" -> Unit
-                        "permissions" -> { permissions(msg); status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; resync() }
+                        "permissions" -> { permissions(msg); filePermission(connection, msg.opt("files") == true); status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; resync() }
                         "result" -> { if (pending.remove(msg.optString("id")) != null) controlResult=if(msg.optBoolean("ok",false)) "电脑已接受请求" else "电脑拒绝请求（权限、锁屏或输入限制）" }
                         "reply" -> receiveReply(msg,connection,replyIds)
+                        "file_offer", "file_ack", "file_begin", "file_chunk", "file_end", "file_result", "file_cancel" -> fileSession?.receive(msg.optString("type"), msg)
                         else -> throw IOException("Unexpected message")
                     }
                 }
@@ -152,7 +192,7 @@ class UsbService : Service() {
     override fun onDestroy() {
         authorizationGate.change { running=false; if (current === this) current=null }
         if (screenReceiverRegistered) { unregisterReceiver(screenReceiver); screenReceiverRegistered=false }
-        disconnect(); reader?.interrupt(); timer.shutdownNow(); writer.shutdownNow(); status="已停止"
+        disconnect(); reader?.interrupt(); timer.shutdownNow(); writer.shutdownNow(); fileWorker.shutdown(); status="已停止"
         stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy()
     }
 }

@@ -27,7 +27,7 @@ namespace PhoneAudioTray
 
     internal static class Program
     {
-        public const string AppVersion = "2.0.0-phase4.2";
+        public const string AppVersion = "2.0.0-phase5";
 
         public static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
         /// <summary>外部 scrcpy 目录（settings.txt 里的 scrcpyDir，或同级的 Scrcpy 文件夹）</summary>
@@ -112,6 +112,7 @@ namespace PhoneAudioTray
         [STAThread]
         private static void Main(string[] args)
         {
+            if (Cli.TryRunExplorerSend(args)) return;
             BaseDir = Payload.Ensure();
 
             // 命令行模式：有参数就把指令发给已经在跑的程序，然后退出
@@ -147,6 +148,8 @@ namespace PhoneAudioTray
                 Ui = new SynchronizationContext();
                 BuildTray();
                 Ipc.StartServer();
+                try { Shortcut.SetExplorerSend(true); }
+                catch (Exception ex) { AppendLog("无法注册资源管理器菜单：" + ex.Message); }
                 Cooperation.Initialize();
 
                 var ctx = new TrayContext();
@@ -224,6 +227,10 @@ namespace PhoneAudioTray
             connect.DropDownItems.Add("选择设备…", null, (s, e) => ShowConnectDialog(false));
             connect.DropDownItems.Add("WiFi 连接…", null, (s, e) => ShowConnectDialog(true));
             connect.DropDownItems.Add("配对新设备…（首次连某台手机用）", null, (s, e) => ShowPairDialog());
+            var tether = new ToolStripMenuItem("USB 网络共享");
+            tether.DropDownItems.Add("启用 USB 网络共享", null, (s, e) => RunUsbTetherAction(tether, UsbTether.Enable));
+            tether.DropDownItems.Add("打开手机共享设置", null, (s, e) => RunUsbTetherAction(tether, UsbTether.OpenSettings));
+            connect.DropDownItems.Add(tether);
             menu.Items.Add(connect);
             menu.Items.Add("USB 双向协作…", null, (s, e) => Cooperation.ShowDialog());
 
@@ -339,7 +346,8 @@ namespace PhoneAudioTray
 
             // 命令行指令队列：由 UI 线程定时取出执行（比 Control.Invoke 稳，不依赖句柄）
             var cmdTimer = new System.Windows.Forms.Timer { Interval = 120 };
-            cmdTimer.Tick += (s, e) =>
+            bool explorerSendInProgress = false;
+            cmdTimer.Tick += async (s, e) =>
             {
                 Action act;
                 while (UiActions.TryDequeue(out act))
@@ -348,15 +356,47 @@ namespace PhoneAudioTray
                 }
 
                 CommandRequest req;
-                while (PendingCommands.TryDequeue(out req))
+                while (!explorerSendInProgress && PendingCommands.TryDequeue(out req))
                 {
                     if (!req.TryStart()) continue;
-                    try { req.Result = Commands.Execute(req.Line); }
+                    bool explorerSend = req.Line != null &&
+                        req.Line.StartsWith(Cli.ExplorerSendCommand + " ", StringComparison.Ordinal);
+                    explorerSendInProgress = explorerSend;
+                    try
+                    {
+                        if (explorerSend)
+                        {
+                            EnsureSettings();
+                            req.Result = await Task.Run(() => Commands.Execute(req.Line));
+                        }
+                        else req.Result = Commands.Execute(req.Line);
+                    }
                     catch (Exception ex) { req.Result = "ERR " + ex.Message; }
-                    finally { req.Done.Set(); }
+                    finally { explorerSendInProgress = false; req.Done.Set(); }
                 }
             };
             cmdTimer.Start();
+        }
+
+        private static async void RunUsbTetherAction(ToolStripMenuItem menu, Func<string> action)
+        {
+            menu.Enabled = false;
+            menu.Text = "USB 网络共享（处理中…）";
+            try
+            {
+                var result = await Task.Run(action);
+                if (result != null)
+                    MessageBox.Show(result, "USB 网络共享", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "USB 网络共享", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                menu.Text = "USB 网络共享";
+                menu.Enabled = true;
+            }
         }
 
         // ---------- adb ----------
@@ -859,9 +899,16 @@ namespace PhoneAudioTray
         }
 
         /// <summary>命令行推文件：走和菜单一样的逻辑，但不弹文件框</summary>
-        public static string CliPush(string localPath)
+        public static string CliPush(string localPath, bool allowUsbFallback = false)
         {
             var serial = PrimarySerial;
+            if (string.IsNullOrEmpty(serial) && allowUsbFallback)
+            {
+                try { serial = Cooperation.UsbSerial(); }
+                catch (IOException) { }
+                catch (InvalidOperationException) { }
+                if (string.IsNullOrEmpty(serial)) return "ERR 还没有连接手机。请只连接一台手机，并在手机上允许 USB 调试。";
+            }
             if (string.IsNullOrEmpty(serial)) return "ERR 还没有连接手机";
 
             EnsureSettings();
@@ -1418,6 +1465,8 @@ namespace PhoneAudioTray
 
         public static void ShutdownAll()
         {
+            try { Shortcut.SetExplorerSend(false); }
+            catch (Exception ex) { AppendLog("无法移除资源管理器菜单：" + ex.Message); }
             try { Cooperation.Stop(); } catch { AppendLog("[协作] 停止超时，退出时关闭本机通道。"); }
             PhoneToast.Close();
             StopAllSessions(false);

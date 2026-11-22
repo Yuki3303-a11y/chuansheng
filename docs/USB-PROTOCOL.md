@@ -33,6 +33,15 @@ Windows 同时最多等待4个回复结果，15秒无确认则报告结果未知
 
 过滤策略由 Android 在发送前实施。禁止名单优先；选择「只同步勾选的应用」时，仅允许名单内应用，零项时不转发通知。隐私模式、敏感词规则及指定隐藏内容的应用会隐藏标题和正文。不存持久通知历史。
 
+## 手机端文件传输
+
+Android 的 `auth.files` 表示客户端支持文件传输，Windows 的 `ready.files` / `permissions.files` 表示电脑已授权。旧端可以忽略新增字段。文件会话属于当前认证 socket，断开或取消权限时释放资源。
+
+- 电脑共享单个文件。手机用 `file_query` 获取 `file_offer`，其中只有不透明的 `id`、文件名 `name` 和大小 `size`。空 ID 表示无共享。手机选好位置，再用 `file_get` 领取当前共享。
+- 双向都用 `file_begin`、若干 `file_chunk`、`file_end`。手机上传先等待电脑的 `file_ack`。接收端核对完整长度并回应 `file_result`。任一端可发送 `file_cancel`。
+- 每块最多 32768 原始字节，Base64 封装到已有 JSON 帧。大小使用非负 64 位字节数。传输不接收手机提供的 Windows 路径或电脑提供的 Android 路径。
+- 同时仅一项传输。电脑待领文件最长十分钟且只能消费一次。接收端失败会丢弃临时文件，Android 文件提供方拒绝删除时会提示。
+
 ## 电脑控制（阶段3）
 
 `control` 包含 `id`、`action` 和按动作定义的参数。所有控制需 Windows 显式启用 control；锁屏另外需要 lock，手机每次确认。

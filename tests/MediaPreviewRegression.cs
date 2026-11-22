@@ -19,7 +19,14 @@ namespace PhoneAudioTray
                 var command = args[args.Length - 1];
                 if (command == "exit-seven") return 7;
                 if (command == "stderr-only") { Console.Error.WriteLine("diagnostic warning"); return 0; }
-                if (command == "slow") { File.WriteAllText(Path.Combine(root, "child.pid"), System.Diagnostics.Process.GetCurrentProcess().Id.ToString()); Thread.Sleep(30000); return 0; }
+                if (command == "slow") {
+                    string ready = Path.Combine(root, "child.pid");
+                    // Publish readiness only after the PID file has been written and closed.
+                    File.WriteAllText(ready + ".tmp", System.Diagnostics.Process.GetCurrentProcess().Id.ToString());
+                    File.Move(ready + ".tmp", ready);
+                    Thread.Sleep(30000);
+                    return 0;
+                }
                 if (command.StartsWith("stat ")) {
                     Console.WriteLine("6|" + (mode == "changed" && File.Exists(Path.Combine(root, "pulled")) ? "1001" : "1000"));
                     return 0;

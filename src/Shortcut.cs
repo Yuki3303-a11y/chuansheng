@@ -2,6 +2,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace PhoneAudioTray
 {
@@ -9,6 +10,67 @@ namespace PhoneAudioTray
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string StartupName = "PhoneAudioTray";
+        private const string ExplorerVerb = @"Software\Classes\*\shell\PhoneAudioTray.SendToPhone";
+        private const string ExplorerSendChild = @"ExtendedSubCommandsKey\shell\Send";
+        private const string ExplorerOwner = "PhoneAudioTrayOwned";
+        private const string ExplorerArguments = " " + Cli.ExplorerSendOption + " \"%1\"";
+
+        [DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+        private static string ExplorerCommand(string executable)
+        {
+            return Transfer.Arg(executable) + ExplorerArguments;
+        }
+
+        internal static void SetExplorerSend(bool enabled)
+        {
+            if (SetExplorerSend(Registry.CurrentUser, System.Windows.Forms.Application.ExecutablePath, enabled))
+                SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
+        }
+
+        internal static bool SetExplorerSend(RegistryKey root, string executable, bool enabled)
+        {
+            string currentCommand = null;
+            using (var existing = root.OpenSubKey(ExplorerVerb))
+            {
+                if (existing != null)
+                {
+                    using (var command = existing.OpenSubKey(ExplorerSendChild + @"\command"))
+                        currentCommand = command == null ? null : command.GetValue(null) as string;
+                    if (!Equals(existing.GetValue(ExplorerOwner), 1) ||
+                        (currentCommand != null && !currentCommand.EndsWith(ExplorerArguments, StringComparison.Ordinal)))
+                    {
+                        if (!enabled) return false;
+                        throw new InvalidOperationException("已存在同名的资源管理器菜单。");
+                    }
+                }
+            }
+
+            var desiredCommand = ExplorerCommand(executable);
+            if (!enabled)
+            {
+                // The command itself identifies the current executable, including after a newer copy starts.
+                if (!string.Equals(currentCommand, desiredCommand, StringComparison.OrdinalIgnoreCase)) return false;
+                root.DeleteSubKeyTree(ExplorerVerb, false);
+                return true;
+            }
+
+            using (var menu = root.CreateSubKey(ExplorerVerb))
+            {
+                menu.SetValue(ExplorerOwner, 1);
+                menu.SetValue("MUIVerb", "传声");
+                menu.SetValue("MultiSelectModel", "Single");
+                using (var send = menu.CreateSubKey(ExplorerSendChild))
+                {
+                    send.SetValue("MUIVerb", "发送到手机");
+                    send.SetValue("MultiSelectModel", "Single");
+                    using (var command = send.CreateSubKey("command"))
+                        command.SetValue("", desiredCommand);
+                }
+            }
+            return true;
+        }
 
         public static bool StartupEnabled
         {
