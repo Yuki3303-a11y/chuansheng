@@ -8,8 +8,8 @@
 | --- | --- |
 | JDK | Eclipse Temurin 17.0.21.1+2，Windows x64 |
 | Gradle | 8.13 |
-| Android Gradle Plugin（后续项目采用） | 8.13.2 |
-| Kotlin Android Gradle Plugin（后续项目采用） | 2.3.10 |
+| Android Gradle Plugin | 8.13.2 |
+| Kotlin Android Gradle Plugin | 2.3.10 |
 | compileSdk / targetSdk | 36（Android 16） |
 | SDK Build Tools | 36.0.0；项目显式设置 `buildToolsVersion = "36.0.0"` |
 | SDK Command-line Tools | 19.0（下载编号 13114758） |
@@ -28,7 +28,14 @@ gradle --version
 & "$env:ANDROID_HOME/cmdline-tools/19.0/bin/sdkmanager.bat" --sdk_root="$env:ANDROID_HOME" --list_installed
 ```
 
-`env.ps1` 只修改当前 PowerShell 进程；它同时将 Android 用户目录和 Gradle 缓存指向工具目录。SDK 根目录为 `tools/android-build/sdk`。后续创建 Android 工程时应添加 Gradle Wrapper，固定 8.13 并填写下面的 distributionSha256Sum，然后使用工程的 `gradlew.bat` 构建；本阶段没有创建 APK 工程，不能据此声称 APK 已编译成功。
+`env.ps1` 只修改当前 PowerShell 进程；它同时将 Android 用户目录和 Gradle 缓存指向工具目录。SDK 根目录为 `tools/android-build/sdk`。`android/` 工程已包含 Gradle Wrapper，固定 8.13 并填写下面的 distributionSha256Sum。
+
+```powershell
+. ./tools/android-build/env.ps1
+./android/gradlew.bat -p android testDebugUnitTest assembleDebug --console=plain --no-daemon
+```
+
+本机 Wrapper 首次下载 Gradle 遇到网络超时，已用同版本、校验通过的便携 Gradle 完成构建：`gradle -p android testDebugUnitTest assembleDebug --console=plain --no-daemon`。这不是跳过测试。APK 输出为 `android/app/build/outputs/apk/debug/app-debug.apk`；debug 签名仅用于本地测试，正式分发须使用妥善保管的发布签名。
 
 ## 重新准备
 

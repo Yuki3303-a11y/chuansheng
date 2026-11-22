@@ -2,7 +2,7 @@
 
 ## 传输和信任边界
 
-Windows 每台已配对 USB 设备使用一个 IPv4 loopback TcpListener，随机主机端口；`adb -s SERIAL reverse tcp:39871 tcp:HOSTPORT`。不绑定 0.0.0.0，不连接互联网。Android 仅连接 127.0.0.1:39871。未经配对不会创建通道；停止协作时关闭 socket 并移除本程序创建的 reverse 映射。
+Windows 为当前一台已配对 USB 设备使用一个 IPv4 loopback TcpListener，随机主机端口；`adb -s SERIAL reverse --no-rebind tcp:39871 tcp:HOSTPORT`。不绑定 0.0.0.0，不连接互联网。Android 仅连接 127.0.0.1:39871。未经配对不会创建通道；停止协作时关闭 socket 并移除本程序创建的 reverse 映射。创建前持久记录本次主机端口，崩溃后只回收与记录完全相符的旧映射；遇到未知映射保留并报告冲突，不重启 ADB 服务。
 
 配对由 Windows UI 发起，生成 32 字节随机密钥，使用明确组件 `am start -n io.github.chuansheng.companion/.MainActivity` 传递 `pair_token`（64 位小写十六进制）、`pair_name`。Android 必须显示确认对话框，用户同意前不保存新密钥、不替换旧配对。密钥 Windows 使用当前用户 DPAPI，Android 使用不备份的私有存储。密钥及通知正文不写日志。
 
@@ -23,11 +23,13 @@ Windows 每台已配对 USB 设备使用一个 IPv4 loopback TcpListener，随�
 ## 通知
 
 - `snapshot_begin` / 多条 `notification` / `snapshot_end`：首次与重连同步当前通知，完成后删除旧会话中已不存在的通知。快照不逐条弹横幅。
-- `notification`：`key`（系统通知 key，最多1024字符）、`package`、`app`、`title`、`text`、`time`（Unix 毫秒）、`reply`（布尔）。字段均限制长度，不发送图片附件。同 key 内容不变不重复弹出；变化更新同一条 Windows Toast。
+- `notification`：`key`（系统通知 key，最多1024字符）、`package`、`app`、`title`、`text`、`time`（Unix 毫秒）、`reply`（布尔），可选 `quiet`（常驻通知或群组摘要）。字段均限制长度。相同 key 的实时更新复用 Windows Toast 标识。发布时间和标题或正文均更新时，可以再次请求横幅。快照和 `quiet` 项始终静默。
 - `removed`：`key`，移除列表和 Windows 通知中心对应条目。
 - `listener`：`enabled` 布尔，手机撤销通知权限时立即报告 false 并清空镜像。
-- `reply`（电脑→手机）：`id`、`key`、`text`；仅用户明确点击发送、权限启用、对应实时 RemoteInput 仍存在时执行一次。文字最多2000字符；锁屏且 action 需要认证时拒绝。
+- `reply`（电脑→手机）：`id`、`key`、`time`（用户选中通知的原始 postTime）、`text`；仅用户明确点击发送、权限启用、对应实时 RemoteInput 仍存在且时间戳一致时执行一次。文字最多2000字符，不能含 NUL 或损坏的 UTF-16。手机锁屏时统一拒绝；隐私规则隐藏的通知也拒绝。当前只接受单一、明确支持自由文本的回复 action。
 - `result`：`id`、`ok`、`message`。成功表示 Android PendingIntent 已提交，不等同于第三方服务端送达。
+
+Windows 同时最多等待4个回复结果，15秒无确认则报告结果未知，断线/撤权清除等待，不自动重发。Android 回复排队最多2秒；每连接最多256个不同 ID，重复或超限拒绝。最终权限检查与提交共用授权锁，撤权完成后旧代请求不能提交。第三方应用若复用同 key 和完全相同 postTime 更新内容，时间戳无法区分；提交前还会重新核对当前 action，但不声称事务化锁定第三方通知生命周期。
 
 过滤策略由 Android 在发送前实施：黑名单优先，白名单非空则仅允许名单内包；隐私模式隐藏所有通知正文和标题，敏感词/验证码规则屏蔽对应内容；指定隐藏内容的包同样处理。不存持久通知历史。
 

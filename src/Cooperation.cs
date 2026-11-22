@@ -24,11 +24,12 @@ namespace PhoneAudioTray
         public bool Control;
         public bool Reply;
         public bool Lock;
+        public int OwnedHostPort;
     }
 
     internal static class Cooperation
     {
-        private static readonly object Gate = new object(), SendGate = new object();
+        private static readonly object Gate = new object(), SendGate = new object(), SaveGate = new object();
         private static CooperationSettings settings = new CooperationSettings();
         private static CancellationTokenSource cancel;
         private static Task worker;
@@ -36,6 +37,14 @@ namespace PhoneAudioTray
         private static TcpListener listener;
         private static string state = "未配对";
         private static bool authenticated;
+        private sealed class MappingConflictException : IOException { }
+        private sealed class PendingReply
+        {
+            internal TcpClient Connection;
+            internal readonly TaskCompletionSource<string> Completion = new TaskCompletionSource<string>();
+        }
+        private static readonly Dictionary<string, PendingReply> replies = new Dictionary<string, PendingReply>();
+        internal static int ReplyTimeoutMs = 15000;
         private static RemoteControl controls = new RemoteControl();
         internal static event Action Changed;
         internal static readonly PhoneNotifications Notifications = new PhoneNotifications();
@@ -66,12 +75,14 @@ namespace PhoneAudioTray
         }
         private static void Save()
         {
-            var dir = Path.GetDirectoryName(SettingsFile); Directory.CreateDirectory(dir);
-            var temp = SettingsFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try {
-                File.WriteAllText(temp, UsbProtocol.Serializer().Serialize(Settings), new UTF8Encoding(false));
-                if (File.Exists(SettingsFile)) File.Replace(temp, SettingsFile, null); else File.Move(temp, SettingsFile);
-            } finally { if (File.Exists(temp)) File.Delete(temp); }
+            lock (SaveGate) {
+                var dir = Path.GetDirectoryName(SettingsFile); Directory.CreateDirectory(dir);
+                var temp = SettingsFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try {
+                    File.WriteAllText(temp, UsbProtocol.Serializer().Serialize(Settings), new UTF8Encoding(false));
+                    if (File.Exists(SettingsFile)) File.Replace(temp, SettingsFile, null); else File.Move(temp, SettingsFile);
+                } finally { if (File.Exists(temp)) File.Delete(temp); }
+            }
         }
         internal static string UsbSerial()
         {
@@ -103,7 +114,7 @@ namespace PhoneAudioTray
         }
         internal static void UpdatePermissions(bool notifications, bool control, bool reply, bool allowLock)
         {
-            lock (Gate) { settings.Notifications = notifications; settings.Control = control; settings.Reply = reply; settings.Lock = allowLock && control; if (!notifications) Notifications.Clear(); }
+            lock (Gate) { settings.Notifications = notifications; settings.Control = control; settings.Reply = reply && notifications; settings.Lock = allowLock && control; if (!settings.Reply) CancelReplies("回复授权已撤销；不会自动重发"); if (!notifications) Notifications.Clear(); }
         }
         internal static void Enable(bool value)
         {
@@ -114,7 +125,7 @@ namespace PhoneAudioTray
         internal static void Forget()
         {
             Stop(); lock (Gate) settings = new CooperationSettings();
-            if (File.Exists(SettingsFile)) File.Delete(SettingsFile);
+            lock (SaveGate) if (File.Exists(SettingsFile)) File.Delete(SettingsFile);
             SetState("已撤销电脑配对；可在手机端同时清除");
         }
         private static Dictionary<string, object> PermissionMessage(string type)
@@ -136,7 +147,7 @@ namespace PhoneAudioTray
             Task running;
             lock (Gate) {
                 if (cancel != null) cancel.Cancel();
-                authenticated = false;
+                authenticated = false; CancelReplies("会话已结束；结果未知，不会自动重发");
                 if (client != null) client.Close();
                 if (listener != null) listener.Stop();
                 running = worker;
@@ -153,6 +164,67 @@ namespace PhoneAudioTray
                 catch { try { connection.Close(); } catch { } return false; }
             }
         }
+        private static void FinishReply(PendingReply pending, string message)
+        {
+            // Never run UI/user continuations while holding the session lock.
+            Task.Run(() => pending.Completion.TrySetResult(message));
+        }
+        private static void CancelReplies(string reason)
+        {
+            foreach (var pending in replies.Values) FinishReply(pending, reason);
+            replies.Clear();
+        }
+        internal static bool ValidReplyText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || text.Length > 2000 || text.IndexOf('\0') >= 0) return false;
+            for (int i = 0; i < text.Length; i++) {
+                if (char.IsHighSurrogate(text[i])) { if (++i == text.Length || !char.IsLowSurrogate(text[i])) return false; }
+                else if (char.IsLowSurrogate(text[i])) return false;
+            }
+            return true;
+        }
+        internal static async Task<string> ReplyAsync(string key, long time, string text)
+        {
+            if (key == null || key.Length > 1024 || !ValidReplyText(key)) return "通知标识无效";
+            if (!ValidReplyText(text)) return "请输入 1–2000 字符的有效回复（不能含空字符）";
+            var pending = new PendingReply(); string id = Guid.NewGuid().ToString("N");
+            lock (Gate) {
+                if (!Active(client, CancellationToken.None) || !settings.Notifications || !settings.Reply || !Notifications.CanReply(key, time))
+                    return "通知已失效、连接已断开或回复未获授权";
+                if (replies.Count >= 4) return "待确认回复过多，请等待结果";
+                pending.Connection = client; replies.Add(id, pending);
+            }
+            var message = UsbProtocol.Message("reply"); message["id"] = id; message["key"] = key; message["text"] = text; message["time"] = time;
+            // One attempt, bound to the exact authenticated socket; never replay after reconnect.
+            var send = Task.Run(() => {
+                lock (SendGate) lock (Gate) {
+                    if (!replies.ContainsKey(id)) return;
+                    if (!Active(pending.Connection, CancellationToken.None) || !settings.Reply || !settings.Notifications || !Notifications.CanReply(key, time)) {
+                        replies.Remove(id); FinishReply(pending, "发送前授权或通知已失效"); return;
+                    }
+                    try { UsbProtocol.Write(pending.Connection.GetStream(), message); }
+                    catch { replies.Remove(id); FinishReply(pending, "连接失败；结果未知，不会自动重发"); try { pending.Connection.Close(); } catch { } }
+                }
+            });
+            await Task.WhenAny(pending.Completion.Task, Task.Delay(ReplyTimeoutMs)).ConfigureAwait(false);
+            lock (Gate) if (replies.Remove(id)) FinishReply(pending, "等待 Android 确认超时；结果未知，不会自动重发");
+            return await pending.Completion.Task.ConfigureAwait(false);
+        }
+        // adb reverse --list rows contain exactly: transport, remote endpoint, local endpoint.
+        // -1 means a conflicting/unrecognized mapping; never remove it.
+        internal static int ReverseHostPort(string rules)
+        {
+            int found = 0;
+            foreach (string row in rules.Split('\n')) {
+                var fields = row.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length < 2 || fields[1] != "tcp:" + UsbProtocol.Port) continue;
+                int port;
+                if (found != 0 || fields.Length != 3 || !fields[2].StartsWith("tcp:", StringComparison.Ordinal)
+                    || !int.TryParse(fields[2].Substring(4), out port) || port < 1 || port > 65535 || fields[2] != "tcp:" + port) return -1;
+                found = port;
+            }
+            return found;
+        }
         private static void Run(CancellationToken token)
         {
             while (!token.IsCancellationRequested) {
@@ -163,6 +235,14 @@ namespace PhoneAudioTray
                     var server = new TcpListener(IPAddress.Loopback, 0); server.Start(2);
                     lock (Gate) listener = server;
                     hostPort = ((IPEndPoint)server.LocalEndpoint).Port;
+                    int existingPort = ReverseHostPort(Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --list", 5000));
+                    if (existingPort != 0) {
+                        if (existingPort < 0 || existingPort != config.OwnedHostPort) throw new MappingConflictException();
+                        Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --remove tcp:" + UsbProtocol.Port, 5000);
+                    }
+                    lock (Gate) settings.OwnedHostPort = hostPort;
+                    Save(); // Record ownership before creating mapping, so crash recovery is conservative.
+
                     Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --no-rebind tcp:" + UsbProtocol.Port + " tcp:" + hostPort, 5000);
                     mapped = true; SetState("USB 通道已就绪，等待手机协作");
                     var probe = Stopwatch.StartNew();
@@ -185,20 +265,20 @@ namespace PhoneAudioTray
                             SetState("USB 协作已连接 · " + config.Serial);
                             try {
                                 while (!token.IsCancellationRequested) Handle(UsbProtocol.Read(connection.GetStream()), connection, token);
-                            } finally { lock (Gate) authenticated = false; Notifications.Clear(); }
+                            } finally { lock (Gate) { authenticated = false; CancelReplies("会话已结束；结果未知，不会自动重发"); Notifications.Clear(); } }
                         }
                     }
                 } catch (Exception ex) {
                     if (!token.IsCancellationRequested) {
                         // No external payload, auth token, notification content, or raw subprocess command in logs.
-                        SetState("等待重连（" + ex.GetType().Name + "）；请确认 USB、手机协作及端口未被占用");
+                        SetState(ex is MappingConflictException ? "USB 协作端口 39871 被未知映射占用；为避免影响其他程序，未移除该映射" : "等待重连（" + ex.GetType().Name + "）；请确认 USB、手机协作及端口未被占用");
                     }
                 } finally {
-                    lock (Gate) { authenticated = false; if (client != null) client.Close(); client = null; if (listener != null) listener.Stop(); listener = null; }
+                    lock (Gate) { authenticated = false; CancelReplies("会话已结束；结果未知，不会自动重发"); if (client != null) client.Close(); client = null; if (listener != null) listener.Stop(); listener = null; }
                     if (mapped) {
                         try {
                             var rules = Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --list", 2000);
-                            if (rules.Split('\n').Any(line => line.TrimEnd('\r').EndsWith("tcp:" + UsbProtocol.Port + " tcp:" + hostPort, StringComparison.Ordinal)))
+                            if (ReverseHostPort(rules) == hostPort)
                                 Transfer.RunFileCommand("-s " + Transfer.Arg(config.Serial) + " reverse --remove tcp:" + UsbProtocol.Port, 2000);
                         } catch { }
                     }
@@ -229,6 +309,19 @@ namespace PhoneAudioTray
         {
             string type = UsbProtocol.Text(message, "type", 32);
             if (type == "ping") { Send(UsbProtocol.Message("pong")); return; }
+            if (type == "result") {
+                string id = UsbProtocol.Text(message, "id", 64);
+                object ok;
+                if (!message.TryGetValue("ok", out ok) || !(ok is bool)) return;
+                UsbProtocol.Text(message, "message", 512); // Validate, but do not display untrusted result text.
+                lock (Gate) {
+                    PendingReply pending;
+                    if (!Active(expected, token) || !settings.Reply || !settings.Notifications || !replies.TryGetValue(id, out pending) || pending.Connection != expected) return;
+                    replies.Remove(id);
+                    FinishReply(pending, (bool)ok ? "Android 已接受回复请求；不代表消息已送达" : "Android 未接受回复；请检查通知是否仍有效及手机授权");
+                }
+                return;
+            }
             if (type == "control") {
                 var id = UsbProtocol.Text(message, "id", 64);
                 var action = UsbProtocol.Text(message, "action", 32);
@@ -244,9 +337,11 @@ namespace PhoneAudioTray
                 return;
             }
             if (type == "listener") {
-                lock (Gate) if (!Active(expected, token)) return;
-                if (!UsbProtocol.Flag(message, "enabled")) { Notifications.Clear(); SetState("USB 已连接；手机通知访问未授权或已撤销"); }
-                else SetState("USB 已连接；手机通知访问已授权");
+                lock (Gate) {
+                    if (!Active(expected, token)) return;
+                    if (!UsbProtocol.Flag(message, "enabled")) { CancelReplies("手机通知访问已撤销；不会自动重发"); Notifications.Clear(); SetState("USB 已连接；手机通知访问未授权或已撤销"); }
+                    else SetState("USB 已连接；手机通知访问已授权");
+                }
                 return;
             }
             lock (Gate) {
@@ -266,21 +361,26 @@ namespace PhoneAudioTray
     {
         private readonly Label status = new Label { AutoSize = false, Height = 45, Dock = DockStyle.Top };
         private readonly CheckBox notifications = new CheckBox { Text = "允许手机通知同步", AutoSize = true };
+        private readonly CheckBox reply = new CheckBox { Text = "允许电脑快速回复", AutoSize = true };
+        private readonly TextBox replyText = new TextBox { Dock = DockStyle.Fill, Multiline = true, MaxLength = 2000, ScrollBars = ScrollBars.Vertical };
+        private readonly Button sendReply = new Button { Text = "发送回复", Dock = DockStyle.Right, Width = 100 };
+        private readonly Label replyStatus = new Label { Text = "选择支持回复的通知，再输入内容并点击发送。", Dock = DockStyle.Bottom, Height = 28 };
+        private bool sending;
         private readonly CheckBox control = new CheckBox { Text = "允许手机控制电脑", AutoSize = true };
         private readonly CheckBox allowLock = new CheckBox { Text = "另行允许锁屏", AutoSize = true };
-        private readonly ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+        private readonly ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1000 };
         private bool busy;
         internal CooperationDialog()
         {
-            Text = "USB 双向协作 · 通知"; Width = 800; Height = 540; StartPosition = FormStartPosition.CenterScreen;
-            var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 120, Padding = new Padding(8) };
+            Text = "USB 双向协作"; Width = 860; Height = 640; MinimumSize = new Size(780, 580); StartPosition = FormStartPosition.CenterScreen;
+            var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 140, Padding = new Padding(8) };
             var pair = new Button { Text = "配对 USB 手机", AutoSize = true };
             pair.Click += async (s,e) => {
                 if (busy) return;
                 if (Cooperation.Settings.Serial.Length > 0 && MessageBox.Show(this, "重新配对会撤销原电脑配对，并关闭所有协作权限。继续？", "重新配对", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
                 busy = true; pair.Enabled = false;
-                try { await Task.Run(() => Cooperation.Pair()); notifications.Checked = control.Checked = allowLock.Checked = false; }
+                try { await Task.Run(() => Cooperation.Pair()); notifications.Checked = reply.Checked = control.Checked = allowLock.Checked = false; }
                 catch (Exception ex) { MessageBox.Show(this, ex.Message, "配对", MessageBoxButtons.OK, MessageBoxIcon.Information); }
                 finally { busy = false; pair.Enabled = true; RefreshState(); }
             };
@@ -289,11 +389,12 @@ namespace PhoneAudioTray
             var forget = new Button { Text = "撤销配对", AutoSize = true };
             forget.Click += async (s,e) => {
                 if (busy || MessageBox.Show(this, "撤销这台电脑的协作配对？不会影响原有音视频和文件功能。", "撤销配对", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-                busy = true; try { await Task.Run(() => Cooperation.Forget()); notifications.Checked = control.Checked = allowLock.Checked = false; } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); }
+                busy = true; try { await Task.Run(() => Cooperation.Forget()); notifications.Checked = reply.Checked = control.Checked = allowLock.Checked = false; } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); }
             };
-            notifications.Checked = Cooperation.Settings.Notifications;
+            notifications.Checked = Cooperation.Settings.Notifications; reply.Checked = Cooperation.Settings.Reply;
             control.Checked = Cooperation.Settings.Control; allowLock.Checked = Cooperation.Settings.Lock;
-            notifications.CheckedChanged += (s,e) => SavePermissions();
+            notifications.CheckedChanged += (s,e) => { if (!notifications.Checked) reply.Checked = false; SavePermissions(); };
+            reply.CheckedChanged += (s,e) => SavePermissions();
             control.CheckedChanged += (s,e) => {
                 if (busy) return;
                 if (control.Checked && MessageBox.Show(this, "允许已配对手机操作当前电脑的键鼠、音量和媒体？输入会发送给当前前台窗口。", "控制授权", MessageBoxButtons.OKCancel) != DialogResult.OK) { control.Checked = false; return; }
@@ -301,33 +402,63 @@ namespace PhoneAudioTray
                 SavePermissions();
             };
             allowLock.CheckedChanged += (s,e) => SavePermissions();
-            top.Controls.AddRange(new Control[] { pair, pause, forget, notifications, control, allowLock });
+            top.Controls.AddRange(new Control[] { pair, pause, forget }); top.SetFlowBreak(forget, true);
+            top.Controls.AddRange(new Control[] { notifications, reply }); top.SetFlowBreak(reply, true);
+            top.Controls.AddRange(new Control[] { control, allowLock }); top.SetFlowBreak(allowLock, true);
             var hint = new Label { Text = "先安装 Android 配套 APK，在手机确认配对、启动协作并授权通知访问。隐私及应用名单在手机端设置。", AutoSize = true, MaximumSize = new Size(740, 0) };
             top.Controls.Add(hint);
             list.Columns.Add("应用", 150); list.Columns.Add("标题", 230); list.Columns.Add("内容", 270); list.Columns.Add("时间", 90);
-            Controls.Add(list); Controls.Add(top); Controls.Add(status);
+            var replyPanel = new GroupBox { Text = "通知快速回复 · Android RemoteInput", Dock = DockStyle.Bottom, Height = 115, Padding = new Padding(8, 20, 8, 5) };
+            replyPanel.Controls.Add(replyText); replyPanel.Controls.Add(sendReply); replyPanel.Controls.Add(replyStatus);
+            list.SelectedIndexChanged += (s,e) => RefreshReply(); replyText.TextChanged += (s,e) => RefreshReply();
+            sendReply.Click += async (s,e) => {
+                if (sending || list.SelectedItems.Count != 1) return;
+                var selected = (PhoneNotification)list.SelectedItems[0].Tag;
+                string text = replyText.Text;
+                sending = true; RefreshReply(); replyStatus.Text = "正在等待 Android 确认…";
+                string result = await Cooperation.ReplyAsync(selected.Key, selected.Time, text);
+                if (IsDisposed) return;
+                sending = false; replyStatus.Text = result; RefreshReply();
+            };
+            Controls.Add(list); Controls.Add(replyPanel); Controls.Add(top); Controls.Add(status);
             timer.Tick += (s,e) => RefreshState(); timer.Start(); RefreshState();
             FormClosed += (s,e) => timer.Dispose();
         }
-        private string lastRows;
+        private long lastRevision = -1;
         private void SavePermissions()
         {
             if (busy) return;
-            try { Cooperation.Permissions(notifications.Checked, control.Checked, false, allowLock.Checked); }
+            try { Cooperation.Permissions(notifications.Checked, control.Checked, reply.Checked, allowLock.Checked);
+                RefreshReply(); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message); }
+        }
+        private void RefreshReply()
+        {
+            var config = Cooperation.Settings;
+            var selected = list.SelectedItems.Count == 1 ? (PhoneNotification)list.SelectedItems[0].Tag : null;
+            sendReply.Enabled = !sending && config.Enabled && config.Notifications && config.Reply && selected != null && Cooperation.Notifications.CanReply(selected.Key, selected.Time) && Cooperation.ValidReplyText(replyText.Text);
         }
         private void RefreshState()
         {
             status.Text = "  " + Cooperation.State;
             bool paired = Cooperation.Settings.Serial.Length > 0;
             notifications.Enabled = control.Enabled = paired && !busy;
+            reply.Enabled = paired && notifications.Checked && !busy;
             allowLock.Enabled = paired && control.Checked && !busy;
-            var rows = Cooperation.Notifications.Snapshot();
-            string signature = string.Join("\n", rows.Select(x => x.Key + "\t" + x.Title + "\t" + x.Text + "\t" + x.Time));
-            if (signature == lastRows) return; lastRows = signature;
+            RefreshReply();
+            // Read before snapshot: a concurrent update may cause one redundant refresh, never a missed one.
+            long revision = Cooperation.Notifications.Revision;
+            if (revision == lastRevision) return;
+            var rows = Cooperation.Notifications.Snapshot(); lastRevision = revision;
+            var selected = list.SelectedItems.Count == 1 ? (PhoneNotification)list.SelectedItems[0].Tag : null;
             list.BeginUpdate(); list.Items.Clear();
-            foreach (var row in rows) list.Items.Add(new ListViewItem(new[] { row.App, row.Title, row.Text, row.TimeText }));
+            foreach (var row in rows) {
+                var item = new ListViewItem(new[] { row.App, row.Title, row.Text, row.TimeText }) { Tag = row };
+                list.Items.Add(item); item.Selected = selected != null && row.Key == selected.Key && row.Time == selected.Time;
+            }
             list.EndUpdate();
+            if (selected != null && list.SelectedItems.Count == 0 && !sending) replyStatus.Text = "所选通知已更新或移除；请重新选择后发送。";
+            RefreshReply();
         }
     }
 }

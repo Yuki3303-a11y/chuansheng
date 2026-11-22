@@ -6,10 +6,26 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.net.Socket
+import java.net.SocketTimeoutException
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 object Wire {
+    fun read(socket: Socket, timeoutMs: Int): JSONObject {
+        require(timeoutMs>0)
+        val deadline=System.nanoTime()+timeoutMs.toLong()*1000000
+        val source=socket.getInputStream()
+        fun budget() {
+            val remaining=deadline-System.nanoTime()
+            if (remaining<=0) throw SocketTimeoutException("Frame deadline exceeded")
+            socket.soTimeout=((remaining+999999)/1000000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
+        return read(object: InputStream() {
+            override fun read(): Int { budget(); val result=source.read(); if (System.nanoTime()>=deadline) throw SocketTimeoutException("Frame deadline exceeded"); return result }
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int { budget(); val result=source.read(bytes,offset,length); if (System.nanoTime()>=deadline) throw SocketTimeoutException("Frame deadline exceeded"); return result }
+        })
+    }
     fun read(input: InputStream): JSONObject {
         val stream = DataInputStream(input)
         val size = stream.readInt()
@@ -46,9 +62,10 @@ object Wire {
 
 data class Privacy(val hideAll: Boolean = true, val blacklist: Set<String> = emptySet(), val whitelist: Set<String> = emptySet(), val hidden: Set<String> = emptySet(), val words: Set<String> = emptySet()) {
     fun allows(pkg: String) = pkg !in blacklist && (whitelist.isEmpty() || pkg in whitelist)
-    fun content(pkg: String, title: String, text: String): Pair<String,String> {
+    fun redacts(pkg: String, title: String, text: String): Boolean {
         val combined = "$title\n$text"
         val sensitive = Regex("(?i)(验证码|校验码|动态码|密码|一次性|verification|passcode|password|\\botp\\b|\\b\\d{4,8}\\b)").containsMatchIn(combined) || words.any { it.isNotBlank() && combined.contains(it, ignoreCase=true) }
-        return if (hideAll || pkg in hidden || sensitive) "内容已隐藏" to "" else title.take(512) to text.take(4000)
+        return hideAll || pkg in hidden || sensitive
     }
+    fun content(pkg: String, title: String, text: String): Pair<String,String> = if (redacts(pkg,title,text)) "内容已隐藏" to "" else title.take(512) to text.take(4000)
 }

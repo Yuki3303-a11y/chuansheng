@@ -10,19 +10,22 @@ import java.net.*
 import java.util.concurrent.*
 
 class UsbService : Service() {
-    companion object { @Volatile var current: UsbService? = null; private set; @Volatile var status="已停止"; private set }
+    companion object { val authorizationGate=AuthorizationGate(); @Volatile var current: UsbService? = null; private set; @Volatile var status="已停止"; private set }
     @Volatile private var running=false
     @Volatile private var socket: Socket?=null
     @Volatile private var authenticated=false
     @Volatile private var notifications=false
     @Volatile private var control=false
     @Volatile private var lock=false
+    @Volatile private var reply=false
     @Volatile var controlResult=""; private set
-    private val permissionGeneration=java.util.concurrent.atomic.AtomicLong()
     private val pending=ConcurrentHashMap<String,Long>()
-    val canControl get() = running && authenticated && control
+    val canControl get() = running && authenticated && control && Settings.prefs(this).getBoolean("enabled",false)
     val canLock get() = canControl && lock
-    fun controlGeneration(): Long = permissionGeneration.get()
+    val canReply get() = running && authenticated && notifications && reply && Settings.prefs(this).getBoolean("enabled",false)
+    private val screenReceiver=object: BroadcastReceiver() { override fun onReceive(context: Context?, intent: Intent?) { resync() } }
+    private var screenReceiverRegistered=false
+    fun controlGeneration(): Long = authorizationGate.generation()
     private var reader: Thread?=null
     private val writer=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(256))
     private val timer=Executors.newSingleThreadScheduledExecutor()
@@ -37,8 +40,11 @@ class UsbService : Service() {
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
         startForeground(1,Notification.Builder(this,"usb").setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("传声 USB 协作运行中").setContentText("连接断开时自动等待 USB；打开应用可停止").setContentIntent(open).setOngoing(true).build())
         running=true; current=this
+        val screenFilter=IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }
+        if (Build.VERSION.SDK_INT>=33) registerReceiver(screenReceiver,screenFilter,RECEIVER_NOT_EXPORTED) else registerReceiver(screenReceiver,screenFilter)
+        screenReceiverRegistered=true
         reader=Thread({ connectLoop() },"usb-transport").also { it.start() }
-        timer.scheduleAtFixedRate({ if (authenticated) enqueue { send(JSONObject().put("type","ping")) } },15,15,TimeUnit.SECONDS)
+        timer.scheduleWithFixedDelay({ if (authenticated) enqueue { send(JSONObject().put("type","ping")) } },15,15,TimeUnit.SECONDS)
         return START_STICKY
     }
     private fun enqueue(action: () -> Unit) {
@@ -50,13 +56,13 @@ class UsbService : Service() {
     private fun send(message: JSONObject) {
         synchronized(writeLock) { val active=socket ?: throw IOException("Disconnected"); if (writerSession.get() != null && writerSession.get() !== active) throw IOException("Stale session"); active.getOutputStream().apply { write(Wire.encode(message.toString())); flush() } }
     }
-    private fun disconnect() { authenticated=false; notifications=false; control=false; lock=false; permissionGeneration.incrementAndGet(); pending.clear(); controlResult=""; try { socket?.close() } catch (_: Exception) {}; writer.queue.clear() }
-    private fun permissions(message: JSONObject) {
-        permissionGeneration.incrementAndGet()
+    private fun disconnect() { authorizationGate.change { authenticated=false; notifications=false; control=false; lock=false; reply=false; pending.clear(); controlResult="" }; try { socket?.close() } catch (_: Exception) {}; writer.queue.clear() }
+    private fun permissions(message: JSONObject) { authorizationGate.change {
         control=message.optBoolean("control",false); lock=message.optBoolean("lock",false)
         notifications=message.optBoolean("notifications",false)
+        reply=message.optBoolean("reply",false)
         pending.clear(); controlResult=""
-    }
+    } }
     fun sendControl(message: JSONObject, expectedGeneration: Long=controlGeneration()): Boolean {
         if (!canControl || expectedGeneration != controlGeneration() || (message.optString("action")=="lock" && !canLock)) return false
         val created=SystemClock.elapsedRealtime()
@@ -73,6 +79,25 @@ class UsbService : Service() {
         }
         return true
     }
+    private fun receiveReply(message: JSONObject, connection: Socket, ids: ReplyIds) {
+        val id=message.opt("id") as? String ?: throw IOException("Invalid request ID")
+        if (id.length !in 1..64 || id.any { Character.isISOControl(it) }) throw IOException("Invalid request ID")
+        val request=ReplyRequest.parse(message)
+        val unique=ids.accept(id)
+        val generation=authorizationGate.generation()
+        val created=SystemClock.elapsedRealtime()
+        val allowedAtReceipt=canReply
+        enqueue {
+            fun authorized() = allowedAtReceipt && canReply && socket === connection && !connection.isClosed && authorizationGate.generation()==generation && SystemClock.elapsedRealtime()-created<=2000
+            val result=when {
+                !unique -> false to "重复请求或本连接回复次数达到上限，请勿重试旧请求"
+                request == null -> false to "回复格式或长度无效"
+                !authorized() -> false to "回复权限、连接或请求已失效"
+                else -> authorizationGate.commit(generation,::authorized) { NotificationBridge.current?.reply(request,::authorized) ?: (false to "通知访问尚未连接") } ?: (false to "回复权限或连接已失效")
+            }
+            send(JSONObject().put("type","result").put("id",id).put("ok",result.first).put("message",result.second))
+        }
+    }
     private fun connectLoop() {
         var failures=0
         while (running) {
@@ -82,22 +107,24 @@ class UsbService : Service() {
                 if (!running) { connection.close(); break }
                 connection.connect(InetSocketAddress("127.0.0.1",39871),5000); connection.soTimeout=5000; connection.tcpNoDelay=true
                 val token=Settings.prefs(this).getString("token",null) ?: break
-                val challenge=Wire.read(connection.getInputStream())
+                val challenge=Wire.read(connection,5000)
                 val server=challenge.optString("nonce")
                 if (challenge.optString("type") != "challenge" || challenge.optInt("version") != 1 || !Wire.hexValid(server)) throw IOException("Handshake rejected")
                 val client=Wire.nonce()
                 send(JSONObject().put("type","auth").put("version",1).put("nonce",client).put("proof",Wire.proof(token,"phone",server,client)))
-                val ready=Wire.read(connection.getInputStream())
+                val ready=Wire.read(connection,5000)
                 if (ready.optString("type") != "ready" || !Wire.verify(Wire.proof(token,"pc",server,client),ready.optString("proof"))) throw IOException("Authentication failed")
-                permissions(ready); authenticated=true; connection.soTimeout=45000
+                permissions(ready); authorizationGate.change { authenticated=true }; connection.soTimeout=45000
                 status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; failures=0
                 resync()
+                val replyIds=ReplyIds()
                 while (running && !connection.isClosed) {
-                    val msg=Wire.read(connection.getInputStream())
+                    val msg=Wire.read(connection,45000)
                     when (msg.optString("type")) {
                         "pong" -> Unit
                         "permissions" -> { permissions(msg); status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; resync() }
-                        "result" -> { if (pending.remove(msg.optString("id")) != null) controlResult=if(msg.optBoolean("ok",false)) "电脑已执行" else "电脑拒绝执行（权限、锁屏或输入限制）" }
+                        "result" -> { if (pending.remove(msg.optString("id")) != null) controlResult=if(msg.optBoolean("ok",false)) "电脑已接受请求" else "电脑拒绝请求（权限、锁屏或输入限制）" }
+                        "reply" -> receiveReply(msg,connection,replyIds)
                         else -> throw IOException("Unexpected message")
                     }
                 }
@@ -106,8 +133,8 @@ class UsbService : Service() {
             if (running) try { Thread.sleep(longArrayOf(1000,2000,4000,8000,15000)[failures.coerceAtMost(4)]); failures++ } catch (_: InterruptedException) { break }
         }
     }
-    fun listenerLost() { enqueue { send(JSONObject().put("type","listener").put("enabled",false)) } }
-    fun resync() { enqueue {
+    fun listenerLost() { authorizationGate.change {}; enqueue { send(JSONObject().put("type","listener").put("enabled",false)) } }
+    fun resync() { authorizationGate.change {}; enqueue {
         val listener=NotificationBridge.current
         var available=listener != null
         val active=if (notifications && listener != null) try { listener.activeNotifications.orEmpty() } catch (_: SecurityException) { available=false; emptyArray() } else emptyArray()
@@ -123,7 +150,8 @@ class UsbService : Service() {
     } }
     fun removed(key: String) { if (key.length <= 1024 && !key.contains('\u0000')) enqueue { if (notifications) send(JSONObject().put("type","removed").put("key",key)) } }
     override fun onDestroy() {
-        running=false; if (current === this) current=null
+        authorizationGate.change { running=false; if (current === this) current=null }
+        if (screenReceiverRegistered) { unregisterReceiver(screenReceiver); screenReceiverRegistered=false }
         disconnect(); reader?.interrupt(); timer.shutdownNow(); writer.shutdownNow(); status="已停止"
         stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy()
     }

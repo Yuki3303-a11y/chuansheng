@@ -18,6 +18,7 @@ namespace PhoneAudioTray {
         private static Dictionary<string, object> Notification(string key, string text) {
             return new Dictionary<string, object> { { "type", "notification" }, { "key", key }, { "package", "test.app" }, { "app", "合成测试" }, { "title", "通知标题" }, { "text", text }, { "time", 1700000000000L }, { "reply", false } };
         }
+        [STAThread]
         public static int Main() {
             try {
                 using (var stream = new MemoryStream()) {
@@ -37,12 +38,28 @@ namespace PhoneAudioTray {
                 Reject(() => UsbProtocol.Token(new string('g',64)), "invalid token hex");
                 Reject(() => UsbProtocol.Proof(secret,"phone","bad",client), "invalid nonce");
                 Check(!Cooperation.ValidSerial("127.0.0.1:5555") && !Cooperation.ValidSerial("emulator-5554") && !Cooperation.ValidSerial("x --evil") && Cooperation.ValidSerial("synthetic-USB_1"), "USB identity syntax");
+                Check(Cooperation.ReverseHostPort("UsbFfs tcp:39871 tcp:12345\r\n") == 12345, "exact reverse mapping parser");
+                Check(Cooperation.ReverseHostPort("UsbFfs tcp:139871 tcp:12345") == 0, "reverse mapping does not match suffix");
+                Check(Cooperation.ReverseHostPort("UsbFfs tcp:39871 tcp:12345 extra") == -1 && Cooperation.ReverseHostPort("UsbFfs tcp:39871 localabstract:other") == -1, "unknown reverse mapping rejected");
+                Check(Cooperation.ReverseHostPort("UsbFfs tcp:39871 tcp:12345\nUsbFfs tcp:39871 tcp:12346") == -1, "ambiguous mapping rejected");
+                Check(Cooperation.ValidReplyText("中文 😀") && Cooperation.ValidReplyText(new string('a',2000)), "valid reply boundary");
+                Check(!Cooperation.ValidReplyText(new string('a',2001)) && !Cooperation.ValidReplyText("\ud800") && !Cooperation.ValidReplyText("\udc00") && !Cooperation.ValidReplyText("a\0b") && !Cooperation.ValidReplyText(" "), "reject invalid reply text");
                 var events = new List<string>(); var mirror = new PhoneNotifications();
                 mirror.Sink = (action,n,silent) => events.Add(action + ":" + (n == null ? "" : n.Key) + ":" + silent);
                 mirror.Upsert(Notification("one", "first")); mirror.Upsert(Notification("one", "first"));
                 Check(events.Count == 1 && mirror.Snapshot().Length == 1, "deduplicate same notification");
                 mirror.Upsert(Notification("one", "updated"));
                 Check(events.Count == 2 && events[1] == "upsert:one:True" && mirror.Snapshot()[0].Text == "updated", "replace updates silently");
+                var incoming = Notification("one", "next message in the same conversation");
+                incoming["time"] = 1700000001000L;
+                mirror.Upsert(incoming);
+                Check(events.Last() == "upsert:one:False" && mirror.Snapshot().Length == 1, "new message on a reused key requests a banner without duplicating the entry");
+                incoming["time"] = 1700000002000L;
+                mirror.Upsert(incoming);
+                Check(events.Last() == "upsert:one:True", "timestamp-only repost stays silent");
+                var quiet = Notification("summary", "notification group summary"); quiet["quiet"] = true;
+                mirror.Upsert(quiet);
+                Check(events.Last() == "upsert:summary:True", "summary or ongoing notification does not request a banner");
                 mirror.Upsert(Notification("old", "stale")); mirror.BeginSnapshot(); mirror.Upsert(Notification("new", "current")); mirror.EndSnapshot();
                 Check(mirror.Snapshot().Length == 1 && mirror.Snapshot()[0].Key == "new" && events.Contains("remove:old:True") && events.Contains("upsert:new:True"), "snapshot reconciliation removes stale entries silently");
                 mirror.Remove("new"); Check(mirror.Snapshot().Length == 0, "real removals clear mirror");
@@ -59,7 +76,8 @@ namespace PhoneAudioTray {
                 mirror.Clear();
                 var notice = PhoneNotification.Parse(Notification("script-key", "<script> '& \" 😀\u0001"));
                 var xml = new XmlDocument(); xml.LoadXml(PhoneToast.Xml(notice));
-                Check(xml.SelectNodes("//text").Count == 3 && xml.InnerText.Contains("<script>"), "toast treats content as escaped data and strips invalid XML");
+                var visual = xml.SelectNodes("/toast/visual/binding/text");
+                Check(visual.Count == 2 && visual[0].InnerText == "合成测试 · 通知标题" && visual[1].InnerText == "<script> '& \" 😀", "toast shows source and title together, then the escaped body");
                 Check(PhoneToast.Tag(notice.Key).Length == 16 && PhoneToast.Tag(notice.Key) == PhoneToast.Tag(notice.Key), "stable bounded toast identity");
                 using (var entered = new ManualResetEventSlim()) using (var release = new ManualResetEventSlim()) {
                     var connection = new TcpClient();
@@ -107,7 +125,70 @@ namespace PhoneAudioTray {
                         Check(!UsbProtocol.Flag(ready,"notifications") && !UsbProtocol.Flag(ready,"control"),"revoked permissions appear in authenticated ready");
                     }
                     serverTask.Wait();
+                    using (var peer = new TcpClient()) {
+                        peer.Connect((IPEndPoint)listener.LocalEndpoint);
+                        using (var accepted = listener.AcceptTcpClient()) {
+                            accepted.SendTimeout = 1000;
+                            typeof(Cooperation).GetField("client",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,accepted);
+                            typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,true);
+                            Cooperation.Notifications.Sink = (a,item,silent) => { };
+                            Cooperation.UpdatePermissions(true,false,true,false);
+                            var n = Notification("reply-key", "synthetic"); n["reply"] = true; Cooperation.Notifications.Upsert(n);
+                            var handle = typeof(Cooperation).GetMethod("Handle",BindingFlags.Static|BindingFlags.NonPublic);
+                            Check(Cooperation.ReplyAsync("\ud800", 1700000000000L, "valid").Result.Contains("标识无效"), "invalid Unicode notification key rejected");
+                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L, "\udc00").Result.Contains("有效回复"), "invalid Unicode reply refused before socket write");
+                            Check(Cooperation.ReplyAsync("missing", 1700000000000L, "valid").Result.Contains("已失效"), "unknown notification cannot reply");
+                            n["time"] = 1700000000001L; Cooperation.Notifications.Upsert(n);
+                            Check(Cooperation.ReplyAsync("reply-key",1700000000000L,"stale").Result.Contains("已失效"), "notification update invalidates captured timestamp");
+                            Cooperation.Notifications.Remove("reply-key"); Cooperation.Notifications.Upsert(n);
+                            Check(Cooperation.ReplyAsync("reply-key",1700000000000L,"reused").Result.Contains("已失效"), "reused notification key cannot target replacement");
+                            n["time"] = 1700000000000L; Cooperation.Notifications.Upsert(n);
+                            var task = Cooperation.ReplyAsync("reply-key", 1700000000000L,"合成回复 😀");
+                            var request = UsbProtocol.Read(peer.GetStream(),2000); string id = UsbProtocol.Text(request,"id",64);
+                            Check(UsbProtocol.Text(request,"type",32)=="reply" && UsbProtocol.Text(request,"key",1024)=="reply-key" && id.Length==32 && Convert.ToInt64(request["time"])==1700000000000L, "reply frame binds key and unique request id");
+                            var result = UsbProtocol.Message("result"); result["id"]=id; result["ok"]=true; result["message"]="accepted";
+                            using (var stale = new TcpClient()) handle.Invoke(null,new object[]{result,stale,CancellationToken.None});
+                            Check(!task.IsCompleted,"result from wrong client cannot settle reply");
+                            handle.Invoke(null,new object[]{result,accepted,CancellationToken.None});
+                            Check(task.Result.Contains("不代表消息已送达"),"reply success is acceptance, never delivery claim");
+                            var next = Cooperation.ReplyAsync("reply-key", 1700000000000L,"second");
+                            var nextRequest = UsbProtocol.Read(peer.GetStream(),2000);
+                            Check(UsbProtocol.Text(nextRequest,"id",64)!=id,"reply IDs are unique");
+                            Cooperation.UpdatePermissions(true,false,false,false);
+                            Check(next.Result.Contains("撤销"),"permission revoke cancels pending reply");
+                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L,"denied").Result.Contains("未获授权"),"reply permission independently enforced");
+                            Cooperation.UpdatePermissions(true,false,true,false);
+                            Cooperation.ReplyTimeoutMs=80;
+                            var timeout = Cooperation.ReplyAsync("reply-key", 1700000000000L,"timeout"); UsbProtocol.Read(peer.GetStream(),2000);
+                            Check(timeout.Result.Contains("超时"),"reply timeout resolves without resend");
+                            Cooperation.ReplyTimeoutMs=15000;
+                            var pending = new List<Task<string>>();
+                            for(int i=0;i<4;i++) { pending.Add(Cooperation.ReplyAsync("reply-key", 1700000000000L,"bounded")); UsbProtocol.Read(peer.GetStream(),2000); }
+                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L,"overflow").Result.Contains("过多"),"bounded pending reply count");
+                            Cooperation.Stop();
+                            Check(pending.All(t=>t.Result.Contains("会话已结束")),"stop settles all pending replies");
+                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L,"offline").Result.Contains("连接已断开"),"disconnected reply rejected");
+                            Cooperation.UpdatePermissions(false,false,true,false);
+                            Check(!Cooperation.Settings.Reply,"reply permission requires notifications");
+                        }
+                    }
                 } finally { listener.Stop(); }
+                Cooperation.Notifications.Sink = (a,item,silent) => { };
+                Cooperation.Notifications.Clear();
+                for (int i=0;i<20;i++) Cooperation.Notifications.Upsert(Notification("long-"+i,new string('x',4000)));
+                using (var dialog = new CooperationDialog()) {
+                    var refresh = typeof(CooperationDialog).GetMethod("RefreshState",BindingFlags.Instance|BindingFlags.NonPublic);
+                    refresh.Invoke(dialog,null);
+                    var list = (System.Windows.Forms.ListView)typeof(CooperationDialog).GetField("list",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(dialog);
+                    Check(list.Items.Count==20,"large valid notification collection refreshes without aggregate JSON limit");
+                    long before=Cooperation.Notifications.Revision;
+                    Cooperation.Notifications.Upsert(Notification("long-0",new string('x',4000)));
+                    Check(Cooperation.Notifications.Revision==before,"deduplicated notification does not change revision");
+                    Cooperation.Notifications.Remove("long-0"); refresh.Invoke(dialog,null);
+                    Check(list.Items.Count==19 && Cooperation.Notifications.Revision>before,"removal revision refreshes notification list");
+                    Cooperation.Notifications.Clear(); refresh.Invoke(dialog,null);
+                    Check(list.Items.Count==0,"clear revision refreshes notification list");
+                }
                 Console.WriteLine("PASS CooperationRegression " + checks + " checks; no device or notification-center access"); return 0;
             } catch (Exception e) { Console.Error.WriteLine(e); return 1; }
         }
