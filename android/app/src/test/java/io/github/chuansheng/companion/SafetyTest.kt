@@ -27,4 +27,12 @@ class SafetyTest {
         assertEquals("hello", Privacy(hideAll=false).content("app", "hello", "world").first)
         assertEquals("内容已隐藏", Privacy(hideAll=false, hidden=setOf("app")).content("app", "hello", "world").first)
     }
+    @Test fun whitelistModePreservesUpgradeAndAllowsAnExplicitEmptySelection() {
+        assertTrue(Privacy().allows("other"))
+        assertFalse(Privacy(whitelist=setOf("chat")).allows("other"))
+        assertTrue(Privacy(whitelist=setOf("chat"), onlySelected=false).allows("other"))
+        assertFalse(Privacy(onlySelected=true).allows("other"))
+        assertTrue(Privacy(whitelist=setOf("chat"), onlySelected=true).allows("chat"))
+        assertFalse(Privacy(whitelist=setOf("chat"), blacklist=setOf("chat"), onlySelected=true).allows("chat"))
+    }
 }

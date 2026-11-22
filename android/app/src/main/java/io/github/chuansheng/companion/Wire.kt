@@ -60,8 +60,15 @@ object Wire {
     fun verify(expected: String, actual: String) = hexValid(actual) && MessageDigest.isEqual(expected.toByteArray(Charsets.US_ASCII), actual.toByteArray(Charsets.US_ASCII))
 }
 
-data class Privacy(val hideAll: Boolean = true, val blacklist: Set<String> = emptySet(), val whitelist: Set<String> = emptySet(), val hidden: Set<String> = emptySet(), val words: Set<String> = emptySet()) {
-    fun allows(pkg: String) = pkg !in blacklist && (whitelist.isEmpty() || pkg in whitelist)
+data class Privacy(
+    val hideAll: Boolean = true,
+    val blacklist: Set<String> = emptySet(),
+    val whitelist: Set<String> = emptySet(),
+    val hidden: Set<String> = emptySet(),
+    val words: Set<String> = emptySet(),
+    val onlySelected: Boolean = whitelist.isNotEmpty()
+) {
+    fun allows(pkg: String) = pkg !in blacklist && (!onlySelected || pkg in whitelist)
     fun redacts(pkg: String, title: String, text: String): Boolean {
         val combined = "$title\n$text"
         val sensitive = Regex("(?i)(验证码|校验码|动态码|密码|一次性|verification|passcode|password|\\botp\\b|\\b\\d{4,8}\\b)").containsMatchIn(combined) || words.any { it.isNotBlank() && combined.contains(it, ignoreCase=true) }

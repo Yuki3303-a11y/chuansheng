@@ -4,7 +4,7 @@
 
 新增「熄屏投屏」：先勾选再开启画面，或在单路投屏时切换。复用 scrcpy 实体显示电源控制，切换不重启音视频进程；USB 投屏期间保持设备唤醒，关闭时由 scrcpy 恢复。多路画面请在各窗口使用 Alt+O / Alt+Shift+O。手机手动按电源键后，菜单勾选仍表示启动偏好，不是屏幕传感状态。
 
-在 PowerShell 运行 `./build.ps1 -Portable`，生成 `Transmit-v2.0.0-phase4.2.exe`。手机新消息以原生 Windows 横幅显示来源应用、标题和可用正文，同一会话有新内容时也会提示。通知提取更新需要 Android 配套程序 `0.4.1-local`。安装和权限见 [Android 使用与构建](android/README.md) 和 [协作操作说明](docs/ANDROID-USAGE.md)。
+在 PowerShell 运行 `./build.ps1 -Portable`，生成 `Transmit-v2.0.0-phase4.2.exe`。手机新消息以原生 Windows 横幅显示来源应用、标题和可用正文，同一会话有新内容时也会提示。Android 配套程序 `0.4.2-local` 提供可搜索的通知应用列表和分组控制面板。安装和权限见 [Android 使用与构建](android/README.md) 和 [协作操作说明](docs/ANDROID-USAGE.md)。
 
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x-512BD4)

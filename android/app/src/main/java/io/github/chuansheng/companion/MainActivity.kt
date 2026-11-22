@@ -50,12 +50,49 @@ class MainActivity : Activity() {
             if (!checked) AlertDialog.Builder(this).setTitle("允许发送通知内容？").setMessage("通知标题和正文将发送到已配对电脑。验证码和自定义敏感词仍会隐藏，但规则不能识别所有敏感内容。").setNegativeButton("取消") { _,_ -> hide.isChecked=true }.setPositiveButton("允许") { _,_ -> UsbService.authorizationGate.change { Settings.prefs(this).edit().putBoolean("hide",false).apply() }; UsbService.current?.resync() }.setOnCancelListener { hide.isChecked=true }.show()
             else { UsbService.authorizationGate.change { Settings.prefs(this).edit().putBoolean("hide",true).apply() }; UsbService.current?.resync() }
         }
-        val inputs = linkedMapOf<String,EditText>()
-        for ((key,title) in listOf("black" to "禁止同步的包名（黑名单优先）", "white" to "仅允许的包名（留空允许其他应用）", "hidden" to "始终隐藏内容的包名", "words" to "额外敏感词")) {
-            label(title + "，用逗号或换行分隔")
-            inputs[key]=EditText(this).apply { setText(Settings.prefs(this@MainActivity).getString(key,"")); maxLines=5; section.addView(this) }
+        fun ruleButton(key: String, title: String) {
+            val entry = Button(this)
+            fun refreshLabel() {
+                val privacy = Settings.privacy(this)
+                val count = Settings.list(this, key).size
+                val scope = when {
+                    key == "white" && !privacy.onlySelected -> "全部应用"
+                    key == "white" && count == 0 -> "未选应用"
+                    else -> "$count 个"
+                }
+                entry.text = "$title · $scope"
+            }
+            refreshLabel()
+            entry.setOnClickListener {
+                pickNoticeApps(title, Settings.list(this, key), Settings.privacy(this).onlySelected.takeIf { key == "white" }) { apps, onlySelected ->
+                    UsbService.authorizationGate.change {
+                        val edit = Settings.prefs(this).edit().putString(key, apps.sorted().joinToString(","))
+                        if (onlySelected != null) edit.putBoolean("white_only", onlySelected)
+                        edit.apply()
+                    }
+                    UsbService.current?.resync()
+                    refreshLabel()
+                }
+            }
+            section.addView(entry)
         }
-        button("保存过滤规则") { UsbService.authorizationGate.change { val edit=Settings.prefs(this).edit(); inputs.forEach { (key,view) -> edit.putString(key,view.text.toString().take(16000)) }; edit.apply() }; UsbService.current?.resync(); Toast.makeText(this,"已保存",Toast.LENGTH_SHORT).show() }
+        ruleButton("white", "允许通知的应用")
+        ruleButton("black", "禁止同步的应用")
+        ruleButton("hidden", "隐藏正文的应用")
+        label("禁止同步优先于允许列表。")
+        val words = EditText(this).apply {
+            hint = "额外敏感词，用逗号或换行分隔"
+            setText(Settings.prefs(this@MainActivity).getString("words", ""))
+            maxLines = 5
+            section.addView(this)
+        }
+        button("保存敏感词") {
+            UsbService.authorizationGate.change {
+                Settings.prefs(this).edit().putString("words", words.text.toString().take(16000)).apply()
+            }
+            UsbService.current?.resync()
+            Toast.makeText(this,"已保存",Toast.LENGTH_SHORT).show()
+        }
         section=sections[0]
         button("解除配对") { AlertDialog.Builder(this).setMessage("停止连接并删除手机上的配对密钥？").setNegativeButton("取消",null).setPositiveButton("解除") { _,_ -> UsbService.authorizationGate.change { Settings.prefs(this).edit().putBoolean("enabled",false).commit() }; stopService(Intent(this,UsbService::class.java)); UsbService.authorizationGate.change { Settings.prefs(this).edit().remove("token").remove("name").apply() } }.show() }
         acceptPair(intent)

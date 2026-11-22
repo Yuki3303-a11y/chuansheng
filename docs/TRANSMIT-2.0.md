@@ -52,3 +52,5 @@ USB 通信采用 ADB reverse 到 Windows 回环 TCP，长度受限的 JSON 消�
 通知横幅修订：Android 11 及以上补读当前会话通知正文，Windows 用同一原生通知显示来源、标题和可用正文。复用通知键的新内容可以再次请求横幅。通过 Windows 完整默认回归（协作 62 项）、便携包校验、Android 13 项单元测试及 lint。合成消息经生产 WinRT 桥写入实际 Windows 通知中心，核对了来源、标题、Unicode 正文和同键替换，随后删除合成条目。本次构建时没有已连接的 ADB 设备，真实聊天应用到新版横幅的验收仍待进行。另待验收第三方回复、媒体键、锁屏、物理拔插和长时功耗。
 
 2.0.0-phase4.2 修复 Windows 横幅时间戳。实机 USB 合成通知在旧版 Windows 通知中心存有正确标题和正文，但 `displayTimestamp` 使用七位小数，符合 Windows 通知渲染已知的通用文案回退问题。新版只在 Toast XML 使用整秒 UTC，协议时间仍保留毫秒。将真实 USB 合成通知仅替换时间格式后重新提交给 WinRT，核对原应用、标题、正文和整秒时间均在。Windows 完整默认回归（协作 63 项）及便携包校验通过。参考 [Windows Community Toolkit 的兼容性记录](https://github.com/CommunityToolkit/WindowsCommunityToolkit/issues/1073)。
+
+Android 0.4.2-local 增加应用选择器和分组控制界面。首次安装测试发现控制页视图被误加为自己的子视图，导致启动栈溢出，已修复。修正版覆盖安装并冷启动成功，实机验证四个控制页切换、组合编辑入口、应用列表加载、勾选、搜索，以及取消后配置一致。Android 14 项单元测试、lint 和 APK 签名校验通过。本轮界面测试没有发送桌面控制指令。
