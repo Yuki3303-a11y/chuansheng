@@ -75,7 +75,9 @@ namespace PhoneAudioTray {
                 Reject(() => mirror.Upsert(Notification("overflow", "snapshot")), "unbounded snapshot identity set");
                 mirror.Clear();
                 var notice = PhoneNotification.Parse(Notification("script-key", "<script> '& \" 😀\u0001"));
+                notice.Time = 1700000000123L;
                 var xml = new XmlDocument(); xml.LoadXml(PhoneToast.Xml(notice));
+                Check(xml.DocumentElement.GetAttribute("displayTimestamp") == "2023-11-14T22:13:20Z", "Windows shell timestamp omits incompatible fractional seconds");
                 var visual = xml.SelectNodes("/toast/visual/binding/text");
                 Check(visual.Count == 2 && visual[0].InnerText == "合成测试 · 通知标题" && visual[1].InnerText == "<script> '& \" 😀", "toast shows source and title together, then the escaped body");
                 Check(PhoneToast.Tag(notice.Key).Length == 16 && PhoneToast.Tag(notice.Key) == PhoneToast.Tag(notice.Key), "stable bounded toast identity");

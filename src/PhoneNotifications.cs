@@ -95,7 +95,9 @@ namespace PhoneAudioTray
         }
         internal static string Xml(PhoneNotification n)
         {
-            string stamp = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(n.Time).ToString("o", CultureInfo.InvariantCulture);
+            // Windows can render a generic "New notification" when displayTimestamp has seven fractional digits.
+            string stamp = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(n.Time)
+                .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
             string app = SafeXml(n.App).Trim(), title = SafeXml(n.Title).Trim(), body = SafeXml(n.Text);
             if (app.Length == 0) app = SafeXml(n.Package);
             string heading = title.Length == 0 || title == app ? app : app + " · " + title;
