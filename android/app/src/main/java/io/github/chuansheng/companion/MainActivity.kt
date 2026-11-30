@@ -69,7 +69,7 @@ class MainActivity : Activity() {
         }
         label("如熄屏后收不到通知，请允许传声在后台运行。HyperOS 如仍中断，可在传声的系统应用设置中开启「后台自启动」，并将省电策略设为「无限制」。")
         section=sections[2]
-        label("通知仅同步到已配对的 USB 电脑。回复还需要电脑端单独授权；隐私隐藏内容或手机锁屏时禁止回复。")
+        label("通知仅同步到已配对的 USB 电脑。点击电脑上的通知即可进入投屏，在手机应用中回复。")
         button("打开系统通知访问设置") { startActivity(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         controlPanel=ControlPanel(this); sections[1].addView(controlPanel)
         filePanel = FilePanel(this, lastNonConfigurationInstance as? FileSelection)

@@ -42,8 +42,6 @@ namespace PhoneAudioTray {
                 Check(Cooperation.ReverseHostPort("UsbFfs tcp:139871 tcp:12345") == 0, "reverse mapping does not match suffix");
                 Check(Cooperation.ReverseHostPort("UsbFfs tcp:39871 tcp:12345 extra") == -1 && Cooperation.ReverseHostPort("UsbFfs tcp:39871 localabstract:other") == -1, "unknown reverse mapping rejected");
                 Check(Cooperation.ReverseHostPort("UsbFfs tcp:39871 tcp:12345\nUsbFfs tcp:39871 tcp:12346") == -1, "ambiguous mapping rejected");
-                Check(Cooperation.ValidReplyText("中文 😀") && Cooperation.ValidReplyText(new string('a',2000)), "valid reply boundary");
-                Check(!Cooperation.ValidReplyText(new string('a',2001)) && !Cooperation.ValidReplyText("\ud800") && !Cooperation.ValidReplyText("\udc00") && !Cooperation.ValidReplyText("a\0b") && !Cooperation.ValidReplyText(" "), "reject invalid reply text");
                 var events = new List<string>(); var mirror = new PhoneNotifications();
                 mirror.Sink = (action,n,silent) => events.Add(action + ":" + (n == null ? "" : n.Key) + ":" + silent);
                 mirror.Upsert(Notification("one", "first")); mirror.Upsert(Notification("one", "first"));
@@ -87,11 +85,7 @@ namespace PhoneAudioTray {
                 Check(NoticeActivation.Component("priority=0\ncom.example.app/.Main$Entry\n", "com.example.app") == "com.example.app/.Main$Entry", "launcher alias resolved without requiring category DEFAULT");
                 Check(NoticeActivation.Component("other.app/.Fake\ncom.example.app/.Main;id", "com.example.app") == null, "invalid or foreign component rejected");
                 Check(xml.SelectSingleNode("/toast/actions/action[@content='熄屏打开']").Attributes["arguments"].Value == notice.OpenId, "black-screen open button uses the active notification");
-                notice.Reply = false;
-                var controls = new XmlDocument(); controls.LoadXml(PhoneToast.Xml(notice));
-                Check(controls.SelectNodes("/toast/actions/action").Count == 1, "no shortcut to reply without a phone reply action");
-                notice.Reply = true; controls.LoadXml(PhoneToast.Xml(notice));
-                Check(controls.SelectSingleNode("/toast/actions/action[@content='快捷回复']").Attributes["arguments"].Value == "reply-" + notice.OpenId, "reply button opens composer for this notice");
+                Check(xml.SelectNodes("/toast/actions/action").Count == 1, "only screen-off open is offered");
                 var visual = xml.SelectNodes("/toast/visual/binding/text");
                 Check(visual.Count == 2 && visual[0].InnerText == "合成测试 · 通知标题" && visual[1].InnerText == "<script> '& \" 😀", "toast shows source and title together, then the escaped body");
                 Check(PhoneToast.Tag(notice.Key).Length == 16 && PhoneToast.Tag(notice.Key) == PhoneToast.Tag(notice.Key), "stable bounded toast identity");
@@ -101,26 +95,37 @@ namespace PhoneAudioTray {
                     typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,true);
                     var settings = (CooperationSettings)typeof(Cooperation).GetField("settings",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null); settings.Enabled=true;
                     Cooperation.Notifications.Sink = (action,item,silent) => { if (action == "upsert") { entered.Set(); release.Wait(3000); } };
-                    Cooperation.UpdatePermissions(true,false,false,false);
+                    Cooperation.UpdatePermissions(true,false,false);
                     var handle = typeof(Cooperation).GetMethod("Handle", BindingFlags.Static | BindingFlags.NonPublic);
                     var delivery = Task.Run(() => handle.Invoke(null, new object[] { Notification("race","synthetic"), connection, CancellationToken.None }));
                     Check(entered.Wait(2000), "concurrent delivery reached notification sink");
-                    var revoke = Task.Run(() => Cooperation.UpdatePermissions(false,false,false,false));
+                    var revoke = Task.Run(() => Cooperation.UpdatePermissions(false,false,false));
                     release.Set(); Task.WaitAll(delivery,revoke);
                     Check(Cooperation.Notifications.Snapshot().Length == 0, "revocation serializes with inflight notification and leaves no content");
                     handle.Invoke(null,new object[] { Notification("late","synthetic"), connection, CancellationToken.None });
                     Check(Cooperation.Notifications.Snapshot().Length == 0, "post-revocation notification rejected");
                     Cooperation.Notifications.Sink = (action,item,silent) => {};
-                    Cooperation.UpdatePermissions(true,false,false,false);
+                    Cooperation.UpdatePermissions(true,false,false);
                     Cooperation.Notifications.Upsert(Notification("open","one"));
                     var live = Cooperation.Notifications.Snapshot().Single();
-                    string serial;
-                    Check(Cooperation.CurrentNotice(live.OpenId, out serial) == live, "active notice token resolves");
+                    string serial; long generation;
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial, out generation) == live, "active notice token resolves");
                     Cooperation.Notifications.Upsert(Notification("open","two"));
-                    Check(Cooperation.CurrentNotice(live.OpenId, out serial) == null, "replaced toast cannot open the app");
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial, out generation).Text == "two", "updates keep a live card actionable");
+                    long acceptedGeneration = generation;
+                    Cooperation.Notifications.BeginSnapshot();
+                    Cooperation.Notifications.Upsert(Notification("open","resynced"));
+                    Cooperation.Notifications.EndSnapshot();
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial, out generation).Text == "resynced", "resync preserves the click");
                     live = Cooperation.Notifications.Snapshot().Single();
                     Cooperation.Notifications.Remove(live.Key);
-                    Check(Cooperation.CurrentNotice(live.OpenId, out serial) == null, "removed toast cannot open the app");
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial, out generation) == null, "removed toast cannot open the app");
+                    Check(Cooperation.CanFinishOpen(serial, acceptedGeneration), "an accepted app launch survives withdrawal during screen wake");
+                    Cooperation.Notifications.Upsert(Notification("open","reposted"));
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial, out generation) == null, "a later post cannot reuse a removed token");
+                    Cooperation.UpdatePermissions(false,false,false);
+                    Cooperation.UpdatePermissions(true,false,false);
+                    Check(!Cooperation.CanFinishOpen(serial, acceptedGeneration), "reauthorization cannot resume an old click");
                     var video = new Session { Serial = "device1", IsVideo = true };
                     Program.Sessions.Add(video);
                     try {
@@ -130,7 +135,7 @@ namespace PhoneAudioTray {
                     } finally { Program.Sessions.Remove(video); }
                     int injected=0;
                     typeof(Cooperation).GetField("controls",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,new RemoteControl(a=>injected++));
-                    Cooperation.UpdatePermissions(true,true,false,true);
+                    Cooperation.UpdatePermissions(true,true,true);
                     typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,false);
                     var controlMessage = UsbProtocol.Message("control"); controlMessage["action"]="lock"; controlMessage["id"]="stale";
                     handle.Invoke(null,new object[]{controlMessage,connection,CancellationToken.None});
@@ -138,7 +143,7 @@ namespace PhoneAudioTray {
                     typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,true);
                     using(var cancelled=new CancellationTokenSource()) { cancelled.Cancel(); handle.Invoke(null,new object[]{controlMessage,connection,cancelled.Token}); }
                     Check(injected==0,"canceled session rejects already received control");
-                    Cooperation.UpdatePermissions(false,false,false,false);
+                    Cooperation.UpdatePermissions(false,false,false);
                     typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,false);
                     connection.Close();
                 }
@@ -159,53 +164,6 @@ namespace PhoneAudioTray {
                         Check(!UsbProtocol.Flag(ready,"notifications") && !UsbProtocol.Flag(ready,"control"),"revoked permissions appear in authenticated ready");
                     }
                     serverTask.Wait();
-                    using (var peer = new TcpClient()) {
-                        peer.Connect((IPEndPoint)listener.LocalEndpoint);
-                        using (var accepted = listener.AcceptTcpClient()) {
-                            accepted.SendTimeout = 1000;
-                            typeof(Cooperation).GetField("client",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,accepted);
-                            typeof(Cooperation).GetField("authenticated",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,true);
-                            Cooperation.Notifications.Sink = (a,item,silent) => { };
-                            Cooperation.UpdatePermissions(true,false,true,false);
-                            var n = Notification("reply-key", "synthetic"); n["reply"] = true; Cooperation.Notifications.Upsert(n);
-                            var handle = typeof(Cooperation).GetMethod("Handle",BindingFlags.Static|BindingFlags.NonPublic);
-                            Check(Cooperation.ReplyAsync("\ud800", 1700000000000L, "valid").Result.Contains("标识无效"), "invalid Unicode notification key rejected");
-                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L, "\udc00").Result.Contains("有效回复"), "invalid Unicode reply refused before socket write");
-                            Check(Cooperation.ReplyAsync("missing", 1700000000000L, "valid").Result.Contains("已失效"), "unknown notification cannot reply");
-                            n["time"] = 1700000000001L; Cooperation.Notifications.Upsert(n);
-                            Check(Cooperation.ReplyAsync("reply-key",1700000000000L,"stale").Result.Contains("已失效"), "notification update invalidates captured timestamp");
-                            Cooperation.Notifications.Remove("reply-key"); Cooperation.Notifications.Upsert(n);
-                            Check(Cooperation.ReplyAsync("reply-key",1700000000000L,"reused").Result.Contains("已失效"), "reused notification key cannot target replacement");
-                            n["time"] = 1700000000000L; Cooperation.Notifications.Upsert(n);
-                            var task = Cooperation.ReplyAsync("reply-key", 1700000000000L,"合成回复 😀");
-                            var request = UsbProtocol.Read(peer.GetStream(),2000); string id = UsbProtocol.Text(request,"id",64);
-                            Check(UsbProtocol.Text(request,"type",32)=="reply" && UsbProtocol.Text(request,"key",1024)=="reply-key" && id.Length==32 && Convert.ToInt64(request["time"])==1700000000000L, "reply frame binds key and unique request id");
-                            var result = UsbProtocol.Message("result"); result["id"]=id; result["ok"]=true; result["message"]="accepted";
-                            using (var stale = new TcpClient()) handle.Invoke(null,new object[]{result,stale,CancellationToken.None});
-                            Check(!task.IsCompleted,"result from wrong client cannot settle reply");
-                            handle.Invoke(null,new object[]{result,accepted,CancellationToken.None});
-                            Check(task.Result.Contains("不代表消息已送达"),"reply success is acceptance, never delivery claim");
-                            var next = Cooperation.ReplyAsync("reply-key", 1700000000000L,"second");
-                            var nextRequest = UsbProtocol.Read(peer.GetStream(),2000);
-                            Check(UsbProtocol.Text(nextRequest,"id",64)!=id,"reply IDs are unique");
-                            Cooperation.UpdatePermissions(true,false,false,false);
-                            Check(next.Result.Contains("撤销"),"permission revoke cancels pending reply");
-                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L,"denied").Result.Contains("未获授权"),"reply permission independently enforced");
-                            Cooperation.UpdatePermissions(true,false,true,false);
-                            Cooperation.ReplyTimeoutMs=80;
-                            var timeout = Cooperation.ReplyAsync("reply-key", 1700000000000L,"timeout"); UsbProtocol.Read(peer.GetStream(),2000);
-                            Check(timeout.Result.Contains("超时"),"reply timeout resolves without resend");
-                            Cooperation.ReplyTimeoutMs=15000;
-                            var pending = new List<Task<string>>();
-                            for(int i=0;i<4;i++) { pending.Add(Cooperation.ReplyAsync("reply-key", 1700000000000L,"bounded")); UsbProtocol.Read(peer.GetStream(),2000); }
-                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L,"overflow").Result.Contains("过多"),"bounded pending reply count");
-                            Cooperation.Stop();
-                            Check(pending.All(t=>t.Result.Contains("会话已结束")),"stop settles all pending replies");
-                            Check(Cooperation.ReplyAsync("reply-key", 1700000000000L,"offline").Result.Contains("连接已断开"),"disconnected reply rejected");
-                            Cooperation.UpdatePermissions(false,false,true,false);
-                            Check(!Cooperation.Settings.Reply,"reply permission requires notifications");
-                        }
-                    }
                 } finally { listener.Stop(); }
                 Cooperation.Notifications.Sink = (a,item,silent) => { };
                 Cooperation.Notifications.Clear();

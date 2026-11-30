@@ -10,12 +10,12 @@ Windows 为当前一台已配对 USB 设备使用一个 IPv4 loopback TcpListene
 
 ## 帧和认证
 
-每帧：4 字节无符号大端长度 + UTF-8 JSON 对象。长度 1..65536，严格 UTF-8，JSON 深度不超过 16；先验证长度再分配内存。连接/握手超时 5 秒，活动连接读取超时 45 秒；手机每 15 秒发送 ping，电脑回应 pong。断线使用 1/2/4/8/15 秒退避，只恢复已授权功能。旧连接关闭后不重放控制或回复。
+每帧：4 字节无符号大端长度 + UTF-8 JSON 对象。长度 1..65536，严格 UTF-8，JSON 深度不超过 16；先验证长度再分配内存。连接/握手超时 5 秒，活动连接读取超时 45 秒；手机每 15 秒发送 ping，电脑回应 pong。断线使用 1/2/4/8/15 秒退避，只恢复已授权功能。旧连接关闭后不重放控制命令。
 
 1. Windows → `{"type":"challenge","version":1,"nonce":"64hex"}`。
 2. Android → `{"type":"auth","version":1,"nonce":"64hex","proof":"64hex"}`。
    proof = HMAC-SHA256(rawToken, UTF8("phone:" + serverNonce + ":" + clientNonce))。
-3. Windows → `{"type":"ready","proof":"64hex","notifications":true,"control":false,"reply":false,"lock":false}`。
+3. Windows → `{"type":"ready","proof":"64hex","notifications":true,"control":false,"lock":false}`。
    proof = HMAC-SHA256(rawToken, UTF8("pc:" + serverNonce + ":" + clientNonce))。
 
 失败立即断开，固定时间比较 proof。手机验证 ready 后才发送数据。nonce 每次重新生成，认证不能重放。帧正文不另行加密，限本机回环和已授权 USB ADB 通道。权限变化发送 `permissions`（同 ready 权限字段），关闭通知应清除 Windows 当前镜像和通知中心记录。
@@ -23,13 +23,9 @@ Windows 为当前一台已配对 USB 设备使用一个 IPv4 loopback TcpListene
 ## 通知
 
 - `snapshot_begin` / 多条 `notification` / `snapshot_end`：首次与重连同步当前通知，完成后删除旧会话中已不存在的通知。快照不逐条弹横幅。
-- `notification`：`key`（系统通知 key，最多1024字符）、`package`、`app`、`title`、`text`、`time`（Unix 毫秒）、`reply`（布尔），可选 `quiet`（常驻通知或群组摘要）。字段均限制长度。相同 key 的实时更新复用 Windows Toast 标识。发布时间和标题或正文均更新时，可以再次请求横幅。快照和 `quiet` 项始终静默。
+- `notification`：`key`（系统通知 key，最多1024字符）、`package`、`app`、`title`、`text`、`time`（Unix 毫秒），可选 `quiet`（常驻通知或群组摘要）。字段均限制长度。相同 key 的实时更新复用 Windows Toast 标识。发布时间和标题或正文均更新时，可以再次请求横幅。快照和 `quiet` 项始终静默。
 - `removed`：`key`，移除列表和 Windows 通知中心对应条目。
 - `listener`：`enabled` 布尔，手机撤销通知权限时立即报告 false 并清空镜像。
-- `reply`（电脑→手机）：`id`、`key`、`time`（用户选中通知的原始 postTime）、`text`；仅用户明确点击发送、权限启用、对应实时 RemoteInput 仍存在且时间戳一致时执行一次。文字最多2000字符，不能含 NUL 或损坏的 UTF-16。手机锁屏时统一拒绝；隐私规则隐藏的通知也拒绝。当前只接受单一、明确支持自由文本的回复 action。
-- `result`：`id`、`ok`、`message`。成功表示 Android PendingIntent 已提交，不等同于第三方服务端送达。
-
-Windows 同时最多等待4个回复结果，15秒无确认则报告结果未知，断线/撤权清除等待，不自动重发。Android 回复排队最多2秒；每连接最多256个不同 ID，重复或超限拒绝。最终权限检查与提交共用授权锁，撤权完成后旧代请求不能提交。第三方应用若复用同 key 和完全相同 postTime 更新内容，时间戳无法区分；提交前还会重新核对当前 action，但不声称事务化锁定第三方通知生命周期。
 
 过滤策略由 Android 在发送前实施。禁止名单优先；选择「只同步勾选的应用」时，仅允许名单内应用，零项时不转发通知。隐私模式、敏感词规则及指定隐藏内容的应用会隐藏标题和正文。不存持久通知历史。
 

@@ -20,7 +20,7 @@ namespace PhoneAudioTray
                 Cooperation.Initialize();
                 if (Cooperation.Settings.Serial.Length == 0) Cooperation.Pair();
                 // Opt-in flag used only after the user has authorized notification access.
-                if (args.Length == 2) Cooperation.Permissions(true, false, false, false);
+                if (args.Length == 2) Cooperation.Permissions(true, false, false);
                 var poll = new Timer { Interval = 1000 };
                 int count = -1;
                 poll.Tick += (s,e) => { int next = Cooperation.Notifications.Snapshot().Length; if (next != count) { count = next; Console.WriteLine("Mirrored notification count: " + count); } };

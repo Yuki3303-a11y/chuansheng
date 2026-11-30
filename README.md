@@ -1,12 +1,12 @@
 # 传声 · Transmit
 
-> 本地测试版 **2.0.0-phase8.1**，配套 Android **0.7.0-local**。阶段计划和实测范围见 [2.0 开发记录](docs/TRANSMIT-2.0.md)。
+> 本地测试版 **2.0.0-phase8.2**，配套 Android **0.7.1-local**。阶段计划和实测范围见 [2.0 开发记录](docs/TRANSMIT-2.0.md)。
 
-投屏时点进手机输入框，即可用 Windows 中文输入法选词上屏。点击传声转发的 Windows 手机通知，或双击「USB 双向协作」中的通知，可以在手机实体屏幕关闭的状态下投屏打开来源应用。有安全锁时需完成 Android 验证；保持同一投屏会话，便可继续在电脑上回复。手机继续使用 0.7.0-local。
+投屏时点进手机输入框，即可用 Windows 中文输入法选词上屏。点击传声转发的 Windows 手机通知，或双击「USB 双向协作」中的通知，可以在手机实体屏幕关闭的状态下投屏打开来源应用。有安全锁时需完成 Android 验证；保持同一投屏会话，便可继续在电脑上回复。
 
 新增「熄屏投屏」：先勾选再开启画面，或在单路投屏时切换。复用 scrcpy 实体显示电源控制，切换不重启音视频进程；USB 投屏期间保持设备唤醒，关闭时由 scrcpy 恢复。多路画面请在各窗口使用 Alt+O / Alt+Shift+O。手机手动按电源键后，菜单勾选仍表示启动偏好，不是屏幕传感状态。
 
-在 PowerShell 运行 `./build.ps1 -Portable`，生成 `Transmit-v2.0.0-phase8.1.exe`。托盘和「USB 双向协作」窗口都可开启手机 USB 网络共享；切换导致原 USB 音视频会话掉线时，传声会等待手机重新连接并恢复会话。手机端「连接」页提供熄屏通知的电池设置入口。运行中可在资源管理器右键单个文件，通过「传声 → 发送到手机」推送。手机端「文件」页可主动发送以及领取电脑共享的文件。安装和权限见 [Android 使用与构建](android/README.md) 和 [协作操作说明](docs/ANDROID-USAGE.md)。
+在 PowerShell 运行 `./build.ps1 -Portable`，生成 `Transmit-v2.0.0-phase8.2.exe`。托盘和「USB 双向协作」窗口都可开启手机 USB 网络共享；切换导致原 USB 音视频会话掉线时，传声会等待手机重新连接并恢复会话。手机端「连接」页提供熄屏通知的电池设置入口。运行中可在资源管理器右键单个文件，通过「传声 → 发送到手机」推送。手机端「文件」页可主动发送以及领取电脑共享的文件。安装和权限见 [Android 使用与构建](android/README.md) 和 [协作操作说明](docs/ANDROID-USAGE.md)。
 
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x-512BD4)
@@ -31,7 +31,7 @@
 | **剪贴板互通** | 纯文本，双向 |
 | **文件互传** | 保留完整文件名的推送/取回、图片/视频预览、目录树浏览、搜索、删除（带回收站可还原） |
 | **手机任务管理器** | 应用名称、CPU、内存平铺显示，按占用排序、自动刷新、强停应用 |
-| **USB 通知协作（2.0）** | 配套 APK 接收系统通知，Windows 显示、更新、撤销；支持应用过滤、隐私隐藏和协作窗口快捷回复 |
+| **USB 通知协作（2.0）** | 配套 APK 接收系统通知，Windows 显示、更新、撤销；支持应用过滤、隐私隐藏和点击通知进入投屏 |
 | **手机操作电脑（2.0）** | 触摸板、Unicode 输入、音量/媒体、固定快捷键及有限组合；控制和锁屏分别授权 |
 | **托盘常驻** | 无主窗口，左键或右键菜单操作，支持 Windows 登录自启动；退出时用 Job 对象兜底杀掉子进程 |
 | **命令行** | 所有功能都能用 `pat --xxx` 调用，可接脚本 |
@@ -55,7 +55,7 @@
 | 调试开关 | USB：开「USB 调试」；WiFi：开「无线调试」 |
 | 网络 | WiFi 方式需与电脑同一局域网 |
 
-2.0 配套 APK 最低 Android 8（API 26），目标 Android 16；普通音频转发仍要求 Android 11+。USB 协作目前仅支持一台已配对 USB 手机，需安装 APK、确认配对并启动前台服务；通知功能需手动授予通知访问。无需 Root / KernelSU 模块。HyperOS 后台限制、第三方通知内容及 RemoteInput 能力遵从系统和应用策略。
+2.0 配套 APK 最低 Android 8（API 26），目标 Android 16；普通音频转发仍要求 Android 11+。USB 协作目前仅支持一台已配对 USB 手机，需安装 APK、确认配对并启动前台服务；通知功能需手动授予通知访问。无需 Root / KernelSU 模块。HyperOS 后台限制与第三方通知内容遵从系统和应用策略。
 
 ## 下载与使用
 
@@ -116,7 +116,7 @@ src/                  C# 源码（单文件编译，无 NuGet 依赖）
   Shortcut.cs         创建带 AppUserModelID 的开始菜单快捷方式
   Cli.cs              命名管道 IPC + 命令行解析
   ScreenPower.cs      scrcpy 熄屏启动参数与运行中切换
-  Cooperation.cs      USB 协作、配对授权及通知/回复窗口
+  Cooperation.cs      USB 协作、配对授权及通知列表
   UsbProtocol.cs      帧限制与双向认证
   PhoneNotifications.cs 通知镜像与 Windows Toast 桥接
   RemoteControl.cs    白名单桌面键鼠与媒体操作
@@ -149,7 +149,6 @@ docs/                USB 协议、Android 构建与验收记录
 - 部分 App（微信、淘宝等）APK 资源混淆，取不到图标 → 回退为首字母头像
 - 无数字签名，SmartScreen / 杀软可能提示
 - USB 协作使用本机回环 TCP 和已授权 ADB，认证密钥 Windows 侧由 DPAPI 保护；不防御已控制当前用户或手机 Root/ADB 的程序
-- 通知快捷回复在协作窗口操作，仅支持当前仍有效的自由文本 RemoteInput；锁屏或隐私隐藏时拒绝，成功仅表示手机接受请求
 - APK 当前为本地 debug 构建；系统杀死或强行停止后，可能需要重新打开应用并启动协作
 
 ## 第三方组件与许可

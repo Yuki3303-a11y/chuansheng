@@ -17,12 +17,10 @@ class UsbService : Service() {
     @Volatile private var notifications=false
     @Volatile private var control=false
     @Volatile private var lock=false
-    @Volatile private var reply=false
     @Volatile var controlResult=""; private set
     private val pending=ConcurrentHashMap<String,Long>()
     val canControl get() = running && authenticated && control && Settings.prefs(this).getBoolean("enabled",false)
     val canLock get() = canControl && lock
-    val canReply get() = running && authenticated && notifications && reply && Settings.prefs(this).getBoolean("enabled",false)
     private val screenReceiver=object: BroadcastReceiver() { override fun onReceive(context: Context?, intent: Intent?) { resync() } }
     private var screenReceiverRegistered=false
     fun controlGeneration(): Long = authorizationGate.generation()
@@ -117,7 +115,7 @@ class UsbService : Service() {
         }
     }
     private fun disconnect() {
-        authorizationGate.change { authenticated=false; notifications=false; control=false; lock=false; reply=false; pending.clear(); controlResult="" }
+        authorizationGate.change { authenticated=false; notifications=false; control=false; lock=false; pending.clear(); controlResult="" }
         updateNotificationWakeLock()
         try { socket?.close() } catch (_: Exception) {}
         synchronized(fileSessionLock) { fileSession.also { fileSession = null }?.close() }
@@ -126,7 +124,6 @@ class UsbService : Service() {
     private fun permissions(message: JSONObject) { authorizationGate.change {
         control=message.optBoolean("control",false); lock=message.optBoolean("lock",false)
         notifications=message.optBoolean("notifications",false)
-        reply=message.optBoolean("reply",false)
         pending.clear(); controlResult=""
     } }
     fun sendControl(message: JSONObject, expectedGeneration: Long=controlGeneration()): Boolean {
@@ -144,25 +141,6 @@ class UsbService : Service() {
             }
         }
         return true
-    }
-    private fun receiveReply(message: JSONObject, connection: Socket, ids: ReplyIds) {
-        val id=message.opt("id") as? String ?: throw IOException("Invalid request ID")
-        if (id.length !in 1..64 || id.any { Character.isISOControl(it) }) throw IOException("Invalid request ID")
-        val request=ReplyRequest.parse(message)
-        val unique=ids.accept(id)
-        val generation=authorizationGate.generation()
-        val created=SystemClock.elapsedRealtime()
-        val allowedAtReceipt=canReply
-        enqueue {
-            fun authorized() = allowedAtReceipt && canReply && socket === connection && !connection.isClosed && authorizationGate.generation()==generation && SystemClock.elapsedRealtime()-created<=2000
-            val result=when {
-                !unique -> false to "重复请求或本连接回复次数达到上限，请勿重试旧请求"
-                request == null -> false to "回复格式或长度无效"
-                !authorized() -> false to "回复权限、连接或请求已失效"
-                else -> authorizationGate.commit(generation,::authorized) { NotificationBridge.current?.reply(request,::authorized) ?: (false to "通知访问尚未连接") } ?: (false to "回复权限或连接已失效")
-            }
-            send(JSONObject().put("type","result").put("id",id).put("ok",result.first).put("message",result.second))
-        }
     }
     private fun connectLoop() {
         var failures=0
@@ -184,14 +162,12 @@ class UsbService : Service() {
                 filePermission(connection, ready.opt("files") == true)
                 status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; failures=0
                 resync()
-                val replyIds=ReplyIds()
                 while (running && !connection.isClosed) {
                     val msg=Wire.read(connection,45000)
                     when (msg.optString("type")) {
                         "pong" -> Unit
                         "permissions" -> { permissions(msg); filePermission(connection, msg.opt("files") == true); status="USB 已连接 · ${if (notifications) "通知同步开启" else "电脑未开启通知同步"}"; resync() }
                         "result" -> { if (pending.remove(msg.optString("id")) != null) controlResult=if(msg.optBoolean("ok",false)) "电脑已接受请求" else "电脑拒绝请求（权限、锁屏或输入限制）" }
-                        "reply" -> receiveReply(msg,connection,replyIds)
                         "file_offer", "file_ack", "file_begin", "file_chunk", "file_end", "file_result", "file_cancel" -> fileSession?.receive(msg.optString("type"), msg)
                         else -> throw IOException("Unexpected message")
                     }

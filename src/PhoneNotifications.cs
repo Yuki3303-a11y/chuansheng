@@ -13,18 +13,18 @@ namespace PhoneAudioTray
 {
     internal sealed class PhoneNotification
     {
-        internal readonly string OpenId = Guid.NewGuid().ToString("N");
+        internal string OpenId = Guid.NewGuid().ToString("N");
         internal string Key, Package, App, Title, Text;
         internal long Time;
-        internal bool Reply, Quiet;
+        internal bool Quiet;
         internal string TimeText { get { return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(Time).ToLocalTime().ToString("HH:mm:ss"); } }
-        internal bool Same(PhoneNotification other) { return other != null && Package == other.Package && App == other.App && Title == other.Title && Text == other.Text && Time == other.Time && Reply == other.Reply && Quiet == other.Quiet; }
+        internal bool Same(PhoneNotification other) { return other != null && Package == other.Package && App == other.App && Title == other.Title && Text == other.Text && Time == other.Time && Quiet == other.Quiet; }
         internal static PhoneNotification Parse(IDictionary<string, object> value)
         {
             var n = new PhoneNotification {
                 Key = UsbProtocol.Text(value, "key", 1024), Package = UsbProtocol.Text(value, "package", 256),
                 App = UsbProtocol.Text(value, "app", 256), Title = UsbProtocol.Text(value, "title", 512),
-                Text = UsbProtocol.Text(value, "text", 4000), Reply = UsbProtocol.Flag(value, "reply"), Quiet = UsbProtocol.Flag(value, "quiet")
+                Text = UsbProtocol.Text(value, "text", 4000), Quiet = UsbProtocol.Flag(value, "quiet")
             };
             object time; decimal number;
             if (n.Key.Length == 0 || n.Package.Length == 0 || !value.TryGetValue("time", out time)
@@ -38,11 +38,11 @@ namespace PhoneAudioTray
         private readonly object gate = new object();
         private readonly Dictionary<string, PhoneNotification> items = new Dictionary<string, PhoneNotification>();
         private HashSet<string> seen;
-        private long revision;
+        private long revision, generation;
+        internal long Generation { get { lock (gate) return generation; } }
         internal long Revision { get { lock (gate) return revision; } }
         // Injectable sink keeps local tests away from the real Windows notification center.
         internal Action<string, PhoneNotification, bool> Sink = PhoneToast.Send;
-        internal bool CanReply(string key, long time) { lock (gate) { PhoneNotification value; return key != null && items.TryGetValue(key, out value) && value.Reply && value.Time == time; } }
         internal PhoneNotification[] Snapshot() { lock (gate) return items.Values.OrderByDescending(n => n.Time).ToArray(); }
         internal void BeginSnapshot() { lock (gate) { if (seen != null) throw new InvalidDataException("Nested notification snapshot"); seen = new HashSet<string>(); } }
         internal void EndSnapshot()
@@ -63,7 +63,8 @@ namespace PhoneAudioTray
                 }
                 PhoneNotification previous;
                 if (items.TryGetValue(n.Key, out previous) && n.Same(previous)) return;
-                if (!items.ContainsKey(n.Key) && items.Count >= 500) {
+                if (previous != null && previous.Package == n.Package) n.OpenId = previous.OpenId;
+                if (previous == null && items.Count >= 500) {
                     var oldest = items.Values.OrderBy(x => x.Time).First(); items.Remove(oldest.Key); revision++; Sink("remove", oldest, true);
                 }
                 bool newContent = previous == null || (n.Time > previous.Time && (n.Title != previous.Title || n.Text != previous.Text));
@@ -72,7 +73,7 @@ namespace PhoneAudioTray
             }
         }
         internal void Remove(string key) { lock (gate) { PhoneNotification old; if (items.TryGetValue(key, out old)) { items.Remove(key); revision++; Sink("remove", old, true); } } }
-        internal void Clear() { lock (gate) { items.Clear(); seen = null; revision++; Sink("clear", null, true); } }
+        internal void Clear() { lock (gate) { items.Clear(); seen = null; revision++; generation++; Sink("clear", null, true); } }
     }
     internal static class PhoneToast
     {
@@ -106,7 +107,6 @@ namespace PhoneAudioTray
                 + "<text hint-maxLines=\"2\">" + heading + "</text>"
                 + (string.IsNullOrWhiteSpace(body) ? "" : "<text hint-maxLines=\"4\">" + body + "</text>")
                 + "</binding></visual><actions><action content=\"熄屏打开\" arguments=\"" + n.OpenId + "\"/>"
-                + (n.Reply ? "<action content=\"快捷回复\" arguments=\"reply-" + n.OpenId + "\"/>" : "")
                 + "</actions><audio silent=\"true\"/></toast>";
         }
         internal static void Send(string action, PhoneNotification notification, bool silent)

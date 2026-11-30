@@ -35,36 +35,15 @@ namespace PhoneAudioTray
         private static readonly System.Diagnostics.Stopwatch clickAge = new System.Diagnostics.Stopwatch();
         internal static void Dispatch(string args)
         {
-            bool reply = args != null && args.StartsWith("reply-", StringComparison.Ordinal);
-            string id = Parse(reply ? args.Substring(6) : args);
+            string id = Parse(args);
             if (id == null) return;
             Program.Post(async () => {
                 if (lastClick == args && clickAge.IsRunning && clickAge.ElapsedMilliseconds < 1200) return;
                 lastClick = args; clickAge.Restart();
                 Program.AppendLog("[通知] 已收到 Windows 卡片点击");
-                if (reply) { await ComposeReply(id); return; }
                 string result = await OpenAsync(id);
                 if (result.StartsWith("ERR")) MessageBox.Show(result, "传声 · 打开手机应用");
             });
-        }
-
-        private static async Task ComposeReply(string id)
-        {
-            string serial;
-            var notice = Cooperation.CurrentNotice(id, out serial);
-            if (notice == null || !notice.Reply) { MessageBox.Show("此通知的回复入口已失效。", "快捷回复"); return; }
-            using (var dialog = new Form { Text = "回复 · " + notice.App, Width = 440, Height = 220,
-                StartPosition = FormStartPosition.CenterScreen, MinimizeBox = false, MaximizeBox = false }) {
-                var heading = new Label { Text = notice.Title, Dock = DockStyle.Top, Height = 36, AutoEllipsis = true };
-                var edit = new TextBox { Multiline = true, MaxLength = 2000, Dock = DockStyle.Fill };
-                var send = new Button { Text = "发送", Dock = DockStyle.Bottom, Enabled = false, DialogResult = DialogResult.OK };
-                edit.TextChanged += (s,e) => send.Enabled = Cooperation.ValidReplyText(edit.Text);
-                dialog.Controls.Add(edit); dialog.Controls.Add(heading); dialog.Controls.Add(send);
-                dialog.Shown += (s,e) => edit.Focus();
-                if (dialog.ShowDialog() != DialogResult.OK) return;
-                if (Cooperation.CurrentNotice(id, out serial) != notice) { MessageBox.Show("通知已更新，请重新选择。"); return; }
-                MessageBox.Show(await Cooperation.ReplyAsync(notice.Key, notice.Time, edit.Text), "快捷回复");
-            }
         }
 
         internal static string Parse(string value)
@@ -111,8 +90,9 @@ namespace PhoneAudioTray
         internal static async Task<string> OpenAsync(string id)
         {
             string serial;
-            var notice = Cooperation.CurrentNotice(id, out serial);
-            if (notice == null) return "ERR 通知已更新、已撤回或手机协作未连接。";
+            long generation;
+            var notice = Cooperation.CurrentNotice(id, out serial, out generation);
+            if (notice == null) return "ERR 这条通知已撤回，或手机通知同步已断开。";
             var args = LaunchArgs(notice.Key, notice.Package);
             if (args == null) return "ERR 无法识别这条通知的来源应用。";
             try {
@@ -129,6 +109,7 @@ namespace PhoneAudioTray
                     await Task.Delay(100);
                 }
                 if (window == IntPtr.Zero) return "ERR 投屏窗口未就绪，请检查手机连接。";
+                if (!Cooperation.CanFinishOpen(serial, generation)) return "ERR 手机连接已断开或通知同步授权已撤销。";
                 string adb = "-s " + Transfer.Arg(serial) + " shell ";
                 if (NativeWin.IsIconic(window)) NativeWin.ShowWindow(window, 9);
                 NativeWin.SetForegroundWindow(window);
@@ -148,12 +129,13 @@ namespace PhoneAudioTray
                 var resolved = await Task.Run(() => Transfer.RunFileCommand(adb + "cmd package resolve-activity --brief" + args, 5000));
                 var component = Component(resolved, notice.Package);
                 if (component == null) return "ERR 投屏已打开；这条系统服务或应用通知没有可打开的桌面入口。";
-                string current;
-                if (Cooperation.CurrentNotice(id, out current) != notice || current != serial)
-                    return "ERR 通知或 USB 会话已变更，请点击最新通知。";
                 if (NativeWin.IsIconic(window)) NativeWin.ShowWindow(window, 9);
                 NativeWin.SetForegroundWindow(window);
-                var output = await Task.Run(() => Transfer.RunFileCommand(adb + "am start" + args + " -f 0x10200000 -n " + Transfer.ShellQ(component), 6500));
+                var output = await Task.Run(() => {
+                    if (!Cooperation.CanFinishOpen(serial, generation)) return null;
+                    return Transfer.RunFileCommand(adb + "am start" + args + " -f 0x10200000 -n " + Transfer.ShellQ(component), 6500);
+                });
+                if (output == null) return "ERR 手机连接已断开或通知同步授权已撤销。";
                 if (output.IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0 || output.IndexOf("Exception", StringComparison.OrdinalIgnoreCase) >= 0)
                     return "ERR 投屏已打开；此应用没有可打开的入口，或手机限制了启动。";
                 return "OK";
