@@ -86,6 +86,12 @@ namespace PhoneAudioTray {
                 Check(NoticeActivation.LaunchArgs("0|evil|2", "com.ok") == null && NoticeActivation.LaunchArgs("0|a.b;id|4", "a.b;id") == null, "mismatched or malformed packages rejected");
                 Check(NoticeActivation.Component("priority=0\ncom.example.app/.Main$Entry\n", "com.example.app") == "com.example.app/.Main$Entry", "launcher alias resolved without requiring category DEFAULT");
                 Check(NoticeActivation.Component("other.app/.Fake\ncom.example.app/.Main;id", "com.example.app") == null, "invalid or foreign component rejected");
+                Check(xml.SelectSingleNode("/toast/actions/action[@content='熄屏打开']").Attributes["arguments"].Value == notice.OpenId, "black-screen open button uses the active notification");
+                notice.Reply = false;
+                var controls = new XmlDocument(); controls.LoadXml(PhoneToast.Xml(notice));
+                Check(controls.SelectNodes("/toast/actions/action").Count == 1, "no shortcut to reply without a phone reply action");
+                notice.Reply = true; controls.LoadXml(PhoneToast.Xml(notice));
+                Check(controls.SelectSingleNode("/toast/actions/action[@content='快捷回复']").Attributes["arguments"].Value == "reply-" + notice.OpenId, "reply button opens composer for this notice");
                 var visual = xml.SelectNodes("/toast/visual/binding/text");
                 Check(visual.Count == 2 && visual[0].InnerText == "合成测试 · 通知标题" && visual[1].InnerText == "<script> '& \" 😀", "toast shows source and title together, then the escaped body");
                 Check(PhoneToast.Tag(notice.Key).Length == 16 && PhoneToast.Tag(notice.Key) == PhoneToast.Tag(notice.Key), "stable bounded toast identity");

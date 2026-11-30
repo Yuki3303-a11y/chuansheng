@@ -21,18 +21,52 @@ namespace PhoneAudioTray
     {
         public void Activate(string appId, string arguments, IntPtr inputs, uint count)
         {
-            string id = NoticeActivation.Parse(arguments);
-            if (appId != Toast.AppId || id == null) return;
-            Program.Post(async () => {
-                string result = await NoticeActivation.OpenAsync(id);
-                if (result.StartsWith("ERR")) MessageBox.Show(result, "传声 · 打开手机应用");
-            });
+            if (appId == Toast.AppId) NoticeActivation.Dispatch(arguments);
         }
     }
 
     internal static class NoticeActivation
     {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        private static extern void SetCurrentProcessExplicitAppUserModelID(string appId);
         private static int cookie;
+        // A live event and COM activation can report the same Windows click.
+        private static string lastClick;
+        private static readonly System.Diagnostics.Stopwatch clickAge = new System.Diagnostics.Stopwatch();
+        internal static void Dispatch(string args)
+        {
+            bool reply = args != null && args.StartsWith("reply-", StringComparison.Ordinal);
+            string id = Parse(reply ? args.Substring(6) : args);
+            if (id == null) return;
+            Program.Post(async () => {
+                if (lastClick == args && clickAge.IsRunning && clickAge.ElapsedMilliseconds < 1200) return;
+                lastClick = args; clickAge.Restart();
+                Program.AppendLog("[通知] 已收到 Windows 卡片点击");
+                if (reply) { await ComposeReply(id); return; }
+                string result = await OpenAsync(id);
+                if (result.StartsWith("ERR")) MessageBox.Show(result, "传声 · 打开手机应用");
+            });
+        }
+
+        private static async Task ComposeReply(string id)
+        {
+            string serial;
+            var notice = Cooperation.CurrentNotice(id, out serial);
+            if (notice == null || !notice.Reply) { MessageBox.Show("此通知的回复入口已失效。", "快捷回复"); return; }
+            using (var dialog = new Form { Text = "回复 · " + notice.App, Width = 440, Height = 220,
+                StartPosition = FormStartPosition.CenterScreen, MinimizeBox = false, MaximizeBox = false }) {
+                var heading = new Label { Text = notice.Title, Dock = DockStyle.Top, Height = 36, AutoEllipsis = true };
+                var edit = new TextBox { Multiline = true, MaxLength = 2000, Dock = DockStyle.Fill };
+                var send = new Button { Text = "发送", Dock = DockStyle.Bottom, Enabled = false, DialogResult = DialogResult.OK };
+                edit.TextChanged += (s,e) => send.Enabled = Cooperation.ValidReplyText(edit.Text);
+                dialog.Controls.Add(edit); dialog.Controls.Add(heading); dialog.Controls.Add(send);
+                dialog.Shown += (s,e) => edit.Focus();
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                if (Cooperation.CurrentNotice(id, out serial) != notice) { MessageBox.Show("通知已更新，请重新选择。"); return; }
+                MessageBox.Show(await Cooperation.ReplyAsync(notice.Key, notice.Time, edit.Text), "快捷回复");
+            }
+        }
+
         internal static string Parse(string value)
         {
             return value != null && Regex.IsMatch(value, @"\A[a-f0-9]{32}\z") ? value : null;
@@ -40,6 +74,7 @@ namespace PhoneAudioTray
 
         internal static void Register()
         {
+            SetCurrentProcessExplicitAppUserModelID(Toast.AppId);
             var type = typeof(PhoneToastCallback);
             using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Classes\CLSID\" + type.GUID.ToString("B") + @"\LocalServer32"))
                 key.SetValue("", "\"" + Application.ExecutablePath + "\" -Embedding");
@@ -82,6 +117,8 @@ namespace PhoneAudioTray
             if (args == null) return "ERR 无法识别这条通知的来源应用。";
             try {
                 string error;
+                bool alreadyMirroring;
+                lock (Program.Sessions) alreadyMirroring = Program.Sessions.Any(s => s.Serial == serial && s.IsVideo);
                 var video = Program.NotificationMirror(serial, out error);
                 if (video == null) return "ERR " + error;
                 IntPtr window = IntPtr.Zero;
@@ -93,6 +130,21 @@ namespace PhoneAudioTray
                 }
                 if (window == IntPtr.Zero) return "ERR 投屏窗口未就绪，请检查手机连接。";
                 string adb = "-s " + Transfer.Arg(serial) + " shell ";
+                if (NativeWin.IsIconic(window)) NativeWin.ShowWindow(window, 9);
+                NativeWin.SetForegroundWindow(window);
+                if (alreadyMirroring) {
+                    await Task.Run(() => {
+                        var powerState = Transfer.RunFileCommand(adb + "dumpsys power", 4000);
+                        if (Regex.IsMatch(powerState, @"mWakefulness=(Asleep|Dozing)\b", RegexOptions.IgnoreCase))
+                            Transfer.RunFileCommand(adb + "input keyevent KEYCODE_WAKEUP", 3000);
+                    });
+                    string power = ScreenPower.Request(video, true);
+                    if (power.StartsWith("ERR")) return power;
+                }
+                // Android dismisses swipe/trusted keyguards, and keeps secure authentication on screen.
+                // Never send credentials or alter the device's lock policy.
+                try { await Task.Run(() => Transfer.RunFileCommand(adb + "wm dismiss-keyguard", 5000)); }
+                catch (System.IO.IOException) { Program.AppendLog("[通知] Android 保留锁屏验证"); }
                 var resolved = await Task.Run(() => Transfer.RunFileCommand(adb + "cmd package resolve-activity --brief" + args, 5000));
                 var component = Component(resolved, notice.Package);
                 if (component == null) return "ERR 投屏已打开；这条系统服务或应用通知没有可打开的桌面入口。";

@@ -28,7 +28,7 @@ namespace PhoneAudioTray
 
     internal static class Program
     {
-        public const string AppVersion = "2.0.0-phase8";
+        public const string AppVersion = "2.0.0-phase8.1";
         private static bool usbTetherInProgress;
         private static int sessionRevision;
 
@@ -1199,7 +1199,7 @@ namespace PhoneAudioTray
             if (existing != null) Kill(existing);
             ShowVideo = true;
             if (VideoItem != null) VideoItem.Checked = true;
-            if (StartSession(serial, "USB", false, false)) {
+            if (StartSession(serial, "USB", false, false, true)) {
                 lock (Sessions) {
                     var video = Sessions.FirstOrDefault(s => s.Serial == serial && s.IsVideo);
                     if (video != null) return video;
@@ -1212,7 +1212,7 @@ namespace PhoneAudioTray
             return null;
         }
 
-        public static bool StartSession(string serial, string mode, bool notifyConnect = true, bool showErrors = true)
+        public static bool StartSession(string serial, string mode, bool notifyConnect = true, bool showErrors = true, bool noticeScreenOff = false)
         {
             if (!File.Exists(ScrcpyExe))
             {
@@ -1258,7 +1258,7 @@ namespace PhoneAudioTray
                 }
 
                 if (!ClipboardSync) scrcpyArgs += " --no-clipboard-autosync";
-                scrcpyArgs += ScreenPower.LaunchArguments(ShowVideo, ScreenOff);
+                scrcpyArgs += ScreenPower.LaunchArguments(ShowVideo, ScreenOff || noticeScreenOff);
 
                 var psi = new ProcessStartInfo(ScrcpyExe, scrcpyArgs)
                 {

@@ -11,7 +11,7 @@ if not exist "%CSC%" (
 )
 
 rem 选项必须写在源文件之前，否则 csc 报 CS2022
-set "OPTS=/nologo /target:winexe /codepage:65001 /optimize+ /resource:vendor\scrcpy\ime-server.jar,ime.bin /resource:vendor\scrcpy\LICENSE,LICENSE-scrcpy.txt /win32icon:app.ico"
+set "OPTS=/nologo /target:winexe /codepage:65001 /lib:"%WINDIR%\System32\WinMetadata" /r:Windows.UI.winmd /r:Windows.Foundation.winmd /r:Windows.Data.winmd /r:System.Runtime.dll /r:System.Runtime.InteropServices.WindowsRuntime.dll /optimize+ /resource:vendor\scrcpy\ime-server.jar,ime.bin /resource:vendor\scrcpy\LICENSE,LICENSE-scrcpy.txt /win32icon:app.ico"
 set "OPTS=!OPTS! /r:System.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll"
 set "SRCS=src\Program.cs src\Ui.cs src\Welcome.cs src\Version.cs src\JobObject.cs src\Payload.cs src\Transfer.cs"
 set "SRCS=!SRCS! src\FileBrowser.cs src\MediaPreview.cs src\ProcessTree.cs src\AppIcons.cs src\PinOverlay.cs"

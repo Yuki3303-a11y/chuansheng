@@ -5,6 +5,7 @@ try {
     $version = [regex]::Match((Get-Content src\Program.cs -Raw), 'AppVersion = "([^"]+)"').Groups[1].Value
     $output = if ($Portable) { "Transmit-v$version.exe" } else { 'Transmit-dev.exe' }
     $compileArgs = @('/nologo', '/target:winexe', '/codepage:65001', '/optimize+', '/resource:vendor\scrcpy\ime-server.jar,ime.bin', '/resource:vendor\scrcpy\LICENSE,LICENSE-scrcpy.txt', '/win32icon:app.ico', '/r:System.dll', '/r:System.Web.Extensions.dll', '/r:System.Security.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/out:$output")
+    $compileArgs += @("/lib:$env:WINDIR/System32/WinMetadata", '/r:Windows.UI.winmd', '/r:Windows.Foundation.winmd', '/r:Windows.Data.winmd', '/r:System.Runtime.dll', '/r:System.Runtime.InteropServices.WindowsRuntime.dll')
     if ($Portable) {
         foreach ($name in @('scrcpy.exe','scrcpy-server','scrcpy.ico','avcodec-62.dll','avformat-62.dll','avutil-60.dll','swresample-6.dll','SDL3.dll','libusb-1.0.dll','adb.exe','AdbWinApi.dll','AdbWinUsbApi.dll')) {
             $resource = Join-Path $Runtime $name

@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
+using Windows.UI.Notifications;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -77,25 +77,9 @@ namespace PhoneAudioTray
     internal static class PhoneToast
     {
         private static readonly object Gate = new object();
-        private static Process process;
-        private static StreamWriter input;
-        private static string scriptPath;
-        private const int IdleMilliseconds = 60000;
-        private static readonly Stopwatch lastUse = new Stopwatch();
-        private static readonly System.Threading.Timer idleTimer = new System.Threading.Timer(ReleaseIdle, null, -1, -1);
-        private static bool initialized;
-        private static bool mayHaveNotifications;
-
-        private static void ReleaseIdle(object unused)
-        {
-            lock (Gate) {
-                if (process == null) return;
-                long remaining = IdleMilliseconds - lastUse.ElapsedMilliseconds;
-                if (remaining <= 0) Close();
-                else idleTimer.Change((int)remaining, -1);
-            }
-        }
-
+        private static readonly Dictionary<string, ToastNotification> published = new Dictionary<string, ToastNotification>();
+        private static ToastNotifier notifier;
+        private const string Group = "phone";
         internal static string Tag(string key)
         {
             using (var hash = SHA256.Create()) return UsbProtocol.Hex(hash.ComputeHash(Encoding.UTF8.GetBytes(key))).Substring(0, 16);
@@ -121,77 +105,57 @@ namespace PhoneAudioTray
             return "<toast activationType=\"foreground\" launch=\"" + n.OpenId + "\" displayTimestamp=\"" + stamp + "\"><visual><binding template=\"ToastGeneric\">"
                 + "<text hint-maxLines=\"2\">" + heading + "</text>"
                 + (string.IsNullOrWhiteSpace(body) ? "" : "<text hint-maxLines=\"4\">" + body + "</text>")
-                + "</binding></visual><audio silent=\"true\"/></toast>";
+                + "</binding></visual><actions><action content=\"熄屏打开\" arguments=\"" + n.OpenId + "\"/>"
+                + (n.Reply ? "<action content=\"快捷回复\" arguments=\"reply-" + n.OpenId + "\"/>" : "")
+                + "</actions><audio silent=\"true\"/></toast>";
         }
         internal static void Send(string action, PhoneNotification notification, bool silent)
         {
             lock (Gate) {
                 try {
                     if (action == "upsert" && !Toast.Enabled) return;
-                    if (action == "clear" && !mayHaveNotifications && process == null) return;
-                    Ensure();
-                    if (!initialized) {
-                        input.WriteLine("{\"type\":\"clear\"}");
-                        initialized = true;
+                    if (notifier == null) {
+                        Toast.EnsureAppId();
+                        notifier = ToastNotificationManager.CreateToastNotifier(Toast.AppId);
+                        ToastNotificationManager.History.RemoveGroup(Group, Toast.AppId);
                     }
-                    var message = UsbProtocol.Message(action);
-                    if (notification != null) { message["tag"] = Tag(notification.Key); message["xml"] = Xml(notification); }
-                    message["silent"] = silent;
-                    if (action == "upsert") mayHaveNotifications = true;
-                    if (!input.WriteLineAsync(UsbProtocol.Serializer().Serialize(message)).Wait(2000)) throw new TimeoutException();
-                    if (action == "clear") mayHaveNotifications = false;
-                    lastUse.Restart();
-                    idleTimer.Change(IdleMilliseconds, -1);
-                } catch { Program.AppendLog("[协作] Windows 通知显示失败；可在协作窗口查看。"); Close(); }
+                    if (action == "clear") {
+                        foreach (var entry in published.Values) entry.Activated -= Activated;
+                        published.Clear();
+                        ToastNotificationManager.History.RemoveGroup(Group, Toast.AppId);
+                        return;
+                    }
+                    string tag = Tag(notification.Key);
+                    ToastNotification old;
+                    if (published.TryGetValue(tag, out old)) { old.Activated -= Activated; published.Remove(tag); }
+                    if (action == "remove") {
+                        ToastNotificationManager.History.Remove(tag, Group, Toast.AppId);
+                        return;
+                    }
+                    var xml = new Windows.Data.Xml.Dom.XmlDocument();
+                    xml.LoadXml(Xml(notification));
+                    var toast = new ToastNotification(xml) {
+                        Tag = tag, Group = Group, SuppressPopup = silent, ExpirationTime = DateTimeOffset.Now.AddDays(1)
+                    };
+                    toast.Activated += Activated;
+                    published[tag] = toast;
+                    notifier.Show(toast);
+                } catch (Exception e) { Program.AppendLog("[通知] Windows 通知操作失败 " + e.GetType().Name + " " + e.HResult); }
             }
         }
-        private static void Ensure()
+
+        private static void Activated(ToastNotification sender, object data)
         {
-            if (process != null && !process.HasExited) return;
-            Close(); Toast.EnsureAppId();
-            scriptPath = Path.Combine(Path.GetTempPath(), "transmit-phone-toast-" + Guid.NewGuid().ToString("N") + ".ps1");
-            // Fixed code only; titles/bodies arrive as data on stdin and never enter script source.
-            File.WriteAllText(scriptPath, @"
-$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$app = 'PhoneAudioTray.App'
-$group = 'phone'
-while (($line = [Console]::ReadLine()) -ne $null) {
-  try {
-    $m = ConvertFrom-Json -InputObject $line
-    if ($m.type -eq 'clear') { [Windows.UI.Notifications.ToastNotificationManager]::History.RemoveGroup($group,$app); continue }
-    if ($m.type -eq 'remove') { [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($m.tag,$group,$app); continue }
-    if ($m.type -ne 'upsert') { continue }
-    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-    $xml.LoadXml($m.xml)
-    $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
-    $toast.Tag = $m.tag
-    $toast.Group = $group
-    $toast.SuppressPopup = [bool]$m.silent
-    $toast.ExpirationTime = [DateTimeOffset]::Now.AddDays(1)
-    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)
-  } catch { [Console]::Error.WriteLine('notification operation failed') }
-}
-", new UTF8Encoding(true));
-            process = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File " + Transfer.Arg(scriptPath)) {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true, RedirectStandardOutput = true,
-                StandardErrorEncoding = Encoding.UTF8, StandardOutputEncoding = Encoding.UTF8
-            });
-            process.ErrorDataReceived += (s,e) => { if (e.Data != null) Program.AppendLog("[协作] Windows 通知中心未接受更新。"); };
-            input = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
-            process.BeginErrorReadLine(); process.BeginOutputReadLine(); JobObject.Add(process);
+            var args = data as ToastActivatedEventArgs;
+            string argument = args == null ? null : args.Arguments;
+            NoticeActivation.Dispatch(string.IsNullOrEmpty(argument) ? sender.Content.DocumentElement.GetAttribute("launch") : argument);
         }
+
         internal static void Close()
         {
             lock (Gate) {
-                if (process != null) {
-                    try { process.StandardInput.BaseStream.Close(); if (!process.WaitForExit(1000)) process.Kill(); } catch { try { process.Kill(); } catch { } }
-                    process.Dispose(); process = null;
-                    input = null;
-                }
-                if (scriptPath != null) { try { File.Delete(scriptPath); } catch { } scriptPath = null; }
+                if (notifier != null) Send("clear", null, true);
+                notifier = null;
             }
         }
     }
