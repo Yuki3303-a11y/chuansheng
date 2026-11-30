@@ -11,11 +11,11 @@ if not exist "%CSC%" (
 )
 
 rem 选项必须写在源文件之前，否则 csc 报 CS2022
-set "OPTS=/nologo /target:winexe /codepage:65001 /optimize+ /win32icon:app.ico"
+set "OPTS=/nologo /target:winexe /codepage:65001 /optimize+ /resource:vendor\scrcpy\ime-server.jar,ime.bin /resource:vendor\scrcpy\LICENSE,LICENSE-scrcpy.txt /win32icon:app.ico"
 set "OPTS=!OPTS! /r:System.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll"
 set "SRCS=src\Program.cs src\Ui.cs src\Welcome.cs src\Version.cs src\JobObject.cs src\Payload.cs src\Transfer.cs"
 set "SRCS=!SRCS! src\FileBrowser.cs src\MediaPreview.cs src\ProcessTree.cs src\AppIcons.cs src\PinOverlay.cs"
-set "SRCS=!SRCS! src\Toast.cs src\Shortcut.cs src\Cli.cs src\ScreenPower.cs src\UsbProtocol.cs src\Cooperation.cs src\PhoneNotifications.cs src\RemoteControl.cs src\UsbFiles.cs src\UsbTether.cs"
+set "SRCS=!SRCS! src\Toast.cs src\Shortcut.cs src\Cli.cs src\ScreenPower.cs src\UsbProtocol.cs src\Cooperation.cs src\PhoneNotifications.cs src\NoticeActivation.cs src\RemoteControl.cs src\UsbFiles.cs src\UsbTether.cs"
 
 if /i "%~1"=="portable" goto :portable
 

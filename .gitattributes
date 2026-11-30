@@ -10,3 +10,5 @@
 *.png binary
 *.exe binary
 *.dll binary
+*.jar binary
+vendor/scrcpy/LICENSE whitespace=-blank-at-eof

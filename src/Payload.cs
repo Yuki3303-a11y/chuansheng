@@ -28,7 +28,7 @@ namespace PhoneAudioTray
 
             var asm = Assembly.GetExecutingAssembly();
             var names = asm.GetManifestResourceNames();
-            if (names == null || names.Length == 0)
+            if (!names.Contains("scrcpy.exe"))
                 return localDir;
 
             var root = Path.Combine(
@@ -70,6 +70,19 @@ namespace PhoneAudioTray
             }
         }
 
+        internal static string ImeServer()
+        {
+            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PhoneAudioTray", "ime-" + Program.AppVersion);
+            Directory.CreateDirectory(root);
+            var path = Path.Combine(root, "scrcpy-server");
+            using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("ime.bin")) {
+                if (source == null) throw new InvalidDataException("缺少中文输入组件，请重新构建传声。");
+                if (!File.Exists(path) || new FileInfo(path).Length != source.Length) ExtractResource(source, path);
+            }
+            return path;
+        }
+
         private static bool IsComplete(string path)
         {
             return File.Exists(path) && new FileInfo(path).Length > 0;
@@ -89,15 +102,13 @@ namespace PhoneAudioTray
             try
             {
                 using (var output = File.Create(temporary)) source.CopyTo(output);
-                if (File.Exists(destination)) File.Replace(temporary, destination, null);
-                else
-                {
-                    try { File.Move(temporary, destination); }
-                    catch (IOException)
-                    {
-                        // Another first-launch process may have published the same resource.
-                        if (!File.Exists(destination) || new FileInfo(destination).Length != new FileInfo(temporary).Length) throw;
-                    }
+                // File.Replace can race another rename even after both temporary files are closed.
+                using (var publish = new System.Threading.Mutex(false, @"Local\PhoneAudioTray.PublishRuntime")) {
+                    try { publish.WaitOne(); } catch (System.Threading.AbandonedMutexException) { }
+                    try {
+                        if (File.Exists(destination)) File.Replace(temporary, destination, null);
+                        else File.Move(temporary, destination);
+                    } finally { publish.ReleaseMutex(); }
                 }
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
@@ -105,6 +116,7 @@ namespace PhoneAudioTray
 
         private static bool LooksLikePayload(string name)
         {
+            if (name == "LICENSE-scrcpy.txt") return true;
             if (name.Equals("scrcpy-server", StringComparison.OrdinalIgnoreCase)) return true;
             var ext = Path.GetExtension(name).ToLowerInvariant();
             return ext == ".exe" || ext == ".dll" || ext == ".ico" || ext == ".md";

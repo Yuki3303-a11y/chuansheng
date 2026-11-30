@@ -53,6 +53,14 @@ namespace PhoneAudioTray
         private static string SettingsFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhoneAudioTray", "cooperation.json"); } }
         internal static string State { get { lock (Gate) return state; } }
         internal static UsbFiles Files { get { lock (Gate) return authenticated ? fileSession : null; } }
+        internal static PhoneNotification CurrentNotice(string id, out string serial)
+        {
+            lock (Gate) {
+                serial = settings.Serial;
+                return Active(client, CancellationToken.None) && settings.Notifications ?
+                    Notifications.Snapshot().FirstOrDefault(n => n.OpenId == id) : null;
+            }
+        }
         internal static CooperationSettings Settings { get { lock (Gate) return UsbProtocol.Serializer().Deserialize<CooperationSettings>(UsbProtocol.Serializer().Serialize(settings)); } }
         private static void SetState(string value) { lock (Gate) state = value; RaiseChanged(); }
         private static void RaiseChanged() { var changed = Changed; if (changed != null) try { changed(); } catch { } }
@@ -506,11 +514,17 @@ namespace PhoneAudioTray
             top.Controls.AddRange(new Control[] { files, offerFile, cancelFile, openReceived });
             top.SetFlowBreak(openReceived, true);
             top.Controls.Add(fileStatus); top.SetFlowBreak(fileStatus, true);
-            var hint = new Label { Text = "先安装 Android 配套 APK，在手机确认配对、启动协作并授权通知访问。隐私及应用名单在手机端设置。", AutoSize = true, MaximumSize = new Size(740, 0) };
+            var hint = new Label { Text = "先安装 Android 配套 APK，在手机确认配对、启动协作并授权通知访问。双击下方通知可投屏打开应用。", AutoSize = true, MaximumSize = new Size(740, 0) };
             top.Controls.Add(hint);
             list.Columns.Add("应用", 150); list.Columns.Add("标题", 230); list.Columns.Add("内容", 270); list.Columns.Add("时间", 90);
             var replyPanel = new GroupBox { Text = "通知快速回复 · Android RemoteInput", Dock = DockStyle.Bottom, Height = 115, Padding = new Padding(8, 20, 8, 5) };
             replyPanel.Controls.Add(replyText); replyPanel.Controls.Add(sendReply); replyPanel.Controls.Add(replyStatus);
+            list.ItemActivate += async (s,e) => {
+                if (list.SelectedItems.Count != 1) return;
+                var row = (PhoneNotification)list.SelectedItems[0].Tag;
+                var result = await NoticeActivation.OpenAsync(row.OpenId);
+                if (!IsDisposed && result.StartsWith("ERR")) MessageBox.Show(this, result, "打开手机应用");
+            };
             list.SelectedIndexChanged += (s,e) => RefreshReply(); replyText.TextChanged += (s,e) => RefreshReply();
             sendReply.Click += async (s,e) => {
                 if (sending || list.SelectedItems.Count != 1) return;

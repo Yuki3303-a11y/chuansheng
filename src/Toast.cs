@@ -33,6 +33,7 @@ namespace PhoneAudioTray
                     if (key != null)
                     {
                         key.SetValue("DisplayName", "传声");
+                        key.SetValue("CustomActivator", typeof(PhoneToastCallback).GUID.ToString("B"));
                         var icon0 = Path.Combine(Program.BaseDir, "app.ico");
                         if (File.Exists(icon0)) key.SetValue("IconUri", icon0);
                     }

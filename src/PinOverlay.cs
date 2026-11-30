@@ -72,6 +72,10 @@ namespace PhoneAudioTray
             return found;
         }
 
+        [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr window, int command);
+        [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr window);
+
         public static bool IsTopMost(IntPtr hWnd)
         {
             return (GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;

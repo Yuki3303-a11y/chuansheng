@@ -28,7 +28,7 @@ namespace PhoneAudioTray
 
     internal static class Program
     {
-        public const string AppVersion = "2.0.0-phase7";
+        public const string AppVersion = "2.0.0-phase8";
         private static bool usbTetherInProgress;
         private static int sessionRevision;
 
@@ -153,6 +153,8 @@ namespace PhoneAudioTray
                 Ipc.StartServer();
                 try { Shortcut.SetExplorerSend(true); }
                 catch (Exception ex) { AppendLog("无法注册资源管理器菜单：" + ex.Message); }
+                try { NoticeActivation.Register(); }
+                catch (Exception ex) { AppendLog("无法注册手机通知打开方式：" + ex.Message); }
                 Cooperation.Initialize();
 
                 var ctx = new TrayContext();
@@ -1182,6 +1184,34 @@ namespace PhoneAudioTray
             return devices.Contains(addr);
         }
 
+        internal static Session NotificationMirror(string serial, out string error)
+        {
+            error = null;
+            Session existing;
+            lock (Sessions) {
+                existing = Sessions.FirstOrDefault(s => s.Serial == serial && !s.IsMic);
+                if (existing != null && existing.IsVideo) return existing;
+                if (!AllowMultiple && Sessions.Any(s => s.Serial != serial)) {
+                    error = "另一台设备正在连接，请先开启多路连接或停止那台设备。"; return null;
+                }
+            }
+            bool previousVideo = ShowVideo;
+            if (existing != null) Kill(existing);
+            ShowVideo = true;
+            if (VideoItem != null) VideoItem.Checked = true;
+            if (StartSession(serial, "USB", false, false)) {
+                lock (Sessions) {
+                    var video = Sessions.FirstOrDefault(s => s.Serial == serial && s.IsVideo);
+                    if (video != null) return video;
+                }
+            }
+            ShowVideo = previousVideo;
+            if (VideoItem != null) VideoItem.Checked = previousVideo;
+            if (existing != null && !previousVideo) StartSession(serial, existing.Mode, false, false);
+            error = "无法启动投屏。";
+            return null;
+        }
+
         public static bool StartSession(string serial, string mode, bool notifyConnect = true, bool showErrors = true)
         {
             if (!File.Exists(ScrcpyExe))
@@ -1218,7 +1248,7 @@ namespace PhoneAudioTray
                     // 剪贴板同步是 scrcpy 默认行为（不传 --no-clipboard-autosync 即为开启）
                     scrcpyArgs = "-s " + serial
                         + " --window-title \"手机画面 · " + serial + "\""
-                        + " --max-size=1280 --max-fps=60"
+                        + " --prefer-text --max-size=1280 --max-fps=60"
                         + " --window-x=120 --window-y=60";
                 }
                 else
@@ -1238,6 +1268,7 @@ namespace PhoneAudioTray
                     RedirectStandardError = true,
                     WorkingDirectory = BaseDir
                 };
+                if (ShowVideo) psi.EnvironmentVariables["SCRCPY_SERVER_PATH"] = Payload.ImeServer();
                 p = Process.Start(psi);
                 p.OutputDataReceived += (s2, ev) => { if (ev.Data != null) AppendLog(ev.Data); };
                 p.ErrorDataReceived += (s2, ev) => { if (ev.Data != null) AppendLog(ev.Data); };
@@ -1523,6 +1554,7 @@ namespace PhoneAudioTray
             try { Shortcut.SetExplorerSend(false); }
             catch (Exception ex) { AppendLog("无法移除资源管理器菜单：" + ex.Message); }
             try { Cooperation.Stop(); } catch { AppendLog("[协作] 停止超时，退出时关闭本机通道。"); }
+            NoticeActivation.Close();
             PhoneToast.Close();
             StopAllSessions(false);
             if (Tray != null) { Tray.Visible = false; Tray.Dispose(); }

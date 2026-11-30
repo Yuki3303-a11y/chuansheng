@@ -13,6 +13,7 @@ namespace PhoneAudioTray
 {
     internal sealed class PhoneNotification
     {
+        internal readonly string OpenId = Guid.NewGuid().ToString("N");
         internal string Key, Package, App, Title, Text;
         internal long Time;
         internal bool Reply, Quiet;
@@ -117,7 +118,7 @@ namespace PhoneAudioTray
             string app = SafeXml(n.App).Trim(), title = SafeXml(n.Title).Trim(), body = SafeXml(n.Text);
             if (app.Length == 0) app = SafeXml(n.Package);
             string heading = title.Length == 0 || title == app ? app : app + " · " + title;
-            return "<toast displayTimestamp=\"" + stamp + "\"><visual><binding template=\"ToastGeneric\">"
+            return "<toast activationType=\"foreground\" launch=\"" + n.OpenId + "\" displayTimestamp=\"" + stamp + "\"><visual><binding template=\"ToastGeneric\">"
                 + "<text hint-maxLines=\"2\">" + heading + "</text>"
                 + (string.IsNullOrWhiteSpace(body) ? "" : "<text hint-maxLines=\"4\">" + body + "</text>")
                 + "</binding></visual><audio silent=\"true\"/></toast>";

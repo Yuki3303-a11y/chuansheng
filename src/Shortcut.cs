@@ -134,7 +134,7 @@ namespace PhoneAudioTray
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
         private struct PROPERTYKEY { public Guid fmtid; public int pid; }
 
-        [StructLayout(LayoutKind.Explicit)]
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
         private struct PROPVARIANT
         {
             [FieldOffset(0)] public short vt;
@@ -166,18 +166,12 @@ namespace PhoneAudioTray
             }
         }
 
-        /// <summary>确保存在一条带 AppUserModelID 的开始菜单快捷方式；已存在则跳过</summary>
+        /// <summary>更新托盘入口及通知点击处理程序，兼容旧版快捷方式。</summary>
         public static bool Ensure(string targetExe, string iconPath, string appId, string description)
         {
             try
             {
                 var lnk = StartMenuLnk;
-                if (File.Exists(lnk))
-                {
-                    // 已存在就不重复建，避免每次启动都动开始菜单
-                    return true;
-                }
-
                 IShellLinkW link = (IShellLinkW)new CShellLink();
                 link.SetPath(targetExe);
                 link.SetWorkingDirectory(Path.GetDirectoryName(targetExe));
@@ -199,17 +193,24 @@ namespace PhoneAudioTray
                 try
                 {
                     store.SetValue(ref key, ref pv);
-                    store.Commit();
+
                 }
                 finally
                 {
                     if (pv.pointerValue != IntPtr.Zero) Marshal.FreeCoTaskMem(pv.pointerValue);
                 }
 
+                key.pid = 26; // PKEY_AppUserModel_ToastActivatorCLSID
+                pv.vt = 72; // VT_CLSID
+                pv.pointerValue = Marshal.AllocCoTaskMem(16);
+                try {
+                    Marshal.StructureToPtr(typeof(PhoneToastCallback).GUID, pv.pointerValue, false);
+                    store.SetValue(ref key, ref pv);
+                    store.Commit();
+                } finally { Marshal.FreeCoTaskMem(pv.pointerValue); }
+
                 var persist = (IPersistFile)link;
                 persist.Save(lnk, true);
-                Marshal.ReleaseComObject(persist);
-                Marshal.ReleaseComObject(store);
                 Marshal.ReleaseComObject(link);
                 return true;
             }

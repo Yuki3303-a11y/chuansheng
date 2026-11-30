@@ -78,6 +78,14 @@ namespace PhoneAudioTray {
                 notice.Time = 1700000000123L;
                 var xml = new XmlDocument(); xml.LoadXml(PhoneToast.Xml(notice));
                 Check(xml.DocumentElement.GetAttribute("displayTimestamp") == "2023-11-14T22:13:20Z", "Windows shell timestamp omits incompatible fractional seconds");
+                Check(xml.DocumentElement.GetAttribute("activationType") == "foreground", "phone toast must activate in Windows");
+                string token = NoticeActivation.Parse(xml.DocumentElement.GetAttribute("launch"));
+                Check(token == notice.OpenId && NoticeActivation.Parse(token + "?cmd=x") == null, "only exact notice tokens are accepted");
+                Check(NoticeActivation.LaunchArgs("0|com.example.app|42|tag|1000", "com.example.app").Contains("--user 0"), "launch the source profile");
+                Check(NoticeActivation.LaunchArgs("999|com.example.app|2", "com.example.app").Contains("--user 999"), "cloned app profile");
+                Check(NoticeActivation.LaunchArgs("0|evil|2", "com.ok") == null && NoticeActivation.LaunchArgs("0|a.b;id|4", "a.b;id") == null, "mismatched or malformed packages rejected");
+                Check(NoticeActivation.Component("priority=0\ncom.example.app/.Main$Entry\n", "com.example.app") == "com.example.app/.Main$Entry", "launcher alias resolved without requiring category DEFAULT");
+                Check(NoticeActivation.Component("other.app/.Fake\ncom.example.app/.Main;id", "com.example.app") == null, "invalid or foreign component rejected");
                 var visual = xml.SelectNodes("/toast/visual/binding/text");
                 Check(visual.Count == 2 && visual[0].InnerText == "合成测试 · 通知标题" && visual[1].InnerText == "<script> '& \" 😀", "toast shows source and title together, then the escaped body");
                 Check(PhoneToast.Tag(notice.Key).Length == 16 && PhoneToast.Tag(notice.Key) == PhoneToast.Tag(notice.Key), "stable bounded toast identity");
@@ -96,6 +104,24 @@ namespace PhoneAudioTray {
                     Check(Cooperation.Notifications.Snapshot().Length == 0, "revocation serializes with inflight notification and leaves no content");
                     handle.Invoke(null,new object[] { Notification("late","synthetic"), connection, CancellationToken.None });
                     Check(Cooperation.Notifications.Snapshot().Length == 0, "post-revocation notification rejected");
+                    Cooperation.Notifications.Sink = (action,item,silent) => {};
+                    Cooperation.UpdatePermissions(true,false,false,false);
+                    Cooperation.Notifications.Upsert(Notification("open","one"));
+                    var live = Cooperation.Notifications.Snapshot().Single();
+                    string serial;
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial) == live, "active notice token resolves");
+                    Cooperation.Notifications.Upsert(Notification("open","two"));
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial) == null, "replaced toast cannot open the app");
+                    live = Cooperation.Notifications.Snapshot().Single();
+                    Cooperation.Notifications.Remove(live.Key);
+                    Check(Cooperation.CurrentNotice(live.OpenId, out serial) == null, "removed toast cannot open the app");
+                    var video = new Session { Serial = "device1", IsVideo = true };
+                    Program.Sessions.Add(video);
+                    try {
+                        string error;
+                        Check(Program.NotificationMirror("device1", out error) == video, "notice reuses an existing mirror");
+                        Check(Program.NotificationMirror("device2", out error) == null && Program.Sessions.Count == 1, "notice preserves other device");
+                    } finally { Program.Sessions.Remove(video); }
                     int injected=0;
                     typeof(Cooperation).GetField("controls",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,new RemoteControl(a=>injected++));
                     Cooperation.UpdatePermissions(true,true,false,true);

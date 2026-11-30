@@ -1,0 +1,24 @@
+--- a/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
++++ b/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
+@@ -470,2 +470,21 @@
+     private int injectText(String text) {
++        // Transmit: Windows IMEs commit Unicode strings that have no Android key codes.
++        // Paste the entire commit once, including mixed ASCII, in input queue order.
++        for (int i = 0; i < text.length(); ++i) {
++            if (text.charAt(i) > 127 && charMap.getEvents(new char[]{text.charAt(i)}) == null
++                    && KeyComposition.decompose(text.charAt(i)) == null) {
++                isSettingClipboard.set(true);
++                try {
++                    if (Device.setClipboardText(text) || text.equals(Device.getClipboardText())) {
++                        if (pressReleaseKeycode(KeyEvent.KEYCODE_PASTE, Device.INJECT_MODE_WAIT_FOR_FINISH)) {
++                            return text.length();
++                        }
++                    }
++                    Ln.w("Could not paste IME commit");
++                    return 0;
++                } finally {
++                    isSettingClipboard.set(false);
++                }
++            }
++        }
+         int successCount = 0;

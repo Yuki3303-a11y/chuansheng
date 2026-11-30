@@ -8,7 +8,7 @@ $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('Transmit-portable-test-'
 [IO.Directory]::CreateDirectory($temporaryRoot) | Out-Null
 try {
     $names = $assembly.GetManifestResourceNames()
-    if ($names.Count -lt 14 -or $names -notcontains 'adb.exe' -or $names -notcontains 'manual.md') { throw 'Incomplete portable resources' }
+    if ($names.Count -lt 15 -or $names -notcontains 'ime.bin' -or $names -notcontains 'adb.exe' -or $names -notcontains 'manual.md') { throw 'Incomplete portable resources' }
     foreach ($name in $names) {
         $destinationName = if ($name -eq 'manual.md') { '使用手册.md' } else { $name }
         $destination = Join-Path $temporaryRoot $destinationName
