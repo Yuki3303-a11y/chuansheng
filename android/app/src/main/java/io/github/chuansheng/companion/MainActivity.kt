@@ -17,7 +17,7 @@ class MainActivity : Activity() {
     private lateinit var filePanel: FilePanel
     private var selectedTab = 0
     private val handler = Handler(Looper.getMainLooper())
-    private val refresh = object : Runnable { override fun run() { status.text = "配对：${Settings.prefs(this@MainActivity).getString("name", "未配对")}\n${UsbService.status}\n通知访问：${if (NotificationBridge.current != null) "已连接" else "未授权或尚未连接"}"; controlPanel.refresh(); filePanel.refresh(); handler.postDelayed(this,1000) } }
+    private val refresh = object : Runnable { override fun run() { status.text = "配对：${Settings.prefs(this@MainActivity).getString("name", "未配对")}\n${UsbService.status}\n通知访问：${if (NotificationBridge.current != null) "已连接" else "未授权或尚未连接"}"; if (selectedTab == 1) controlPanel.refresh(); if (selectedTab == 3) filePanel.refresh(); handler.postDelayed(this,1000) } }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,40,24,24) }
@@ -44,7 +44,7 @@ class MainActivity : Activity() {
                 minWidth = 0
                 minimumWidth = 0
                 setPadding(2, paddingTop, 2, paddingBottom)
-                setOnClickListener { showTab(index); if (index == 3) filePanel.refresh() }
+                setOnClickListener { showTab(index); if (index == 1) controlPanel.refresh(); if (index == 3) filePanel.refresh() }
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
         showTab(state?.getInt("tab")?.coerceIn(sections.indices) ?: 0)

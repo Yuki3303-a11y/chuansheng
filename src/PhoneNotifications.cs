@@ -79,6 +79,22 @@ namespace PhoneAudioTray
         private static Process process;
         private static StreamWriter input;
         private static string scriptPath;
+        private const int IdleMilliseconds = 60000;
+        private static readonly Stopwatch lastUse = new Stopwatch();
+        private static readonly System.Threading.Timer idleTimer = new System.Threading.Timer(ReleaseIdle, null, -1, -1);
+        private static bool initialized;
+        private static bool mayHaveNotifications;
+
+        private static void ReleaseIdle(object unused)
+        {
+            lock (Gate) {
+                if (process == null) return;
+                long remaining = IdleMilliseconds - lastUse.ElapsedMilliseconds;
+                if (remaining <= 0) Close();
+                else idleTimer.Change((int)remaining, -1);
+            }
+        }
+
         internal static string Tag(string key)
         {
             using (var hash = SHA256.Create()) return UsbProtocol.Hex(hash.ComputeHash(Encoding.UTF8.GetBytes(key))).Substring(0, 16);
@@ -111,12 +127,20 @@ namespace PhoneAudioTray
             lock (Gate) {
                 try {
                     if (action == "upsert" && !Toast.Enabled) return;
-                    if (action == "clear" && process == null) return;
+                    if (action == "clear" && !mayHaveNotifications && process == null) return;
                     Ensure();
+                    if (!initialized) {
+                        input.WriteLine("{\"type\":\"clear\"}");
+                        initialized = true;
+                    }
                     var message = UsbProtocol.Message(action);
                     if (notification != null) { message["tag"] = Tag(notification.Key); message["xml"] = Xml(notification); }
                     message["silent"] = silent;
+                    if (action == "upsert") mayHaveNotifications = true;
                     if (!input.WriteLineAsync(UsbProtocol.Serializer().Serialize(message)).Wait(2000)) throw new TimeoutException();
+                    if (action == "clear") mayHaveNotifications = false;
+                    lastUse.Restart();
+                    idleTimer.Change(IdleMilliseconds, -1);
                 } catch { Program.AppendLog("[协作] Windows 通知显示失败；可在协作窗口查看。"); Close(); }
             }
         }
@@ -133,7 +157,6 @@ $ErrorActionPreference = 'Stop'
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $app = 'PhoneAudioTray.App'
 $group = 'phone'
-[Windows.UI.Notifications.ToastNotificationManager]::History.RemoveGroup($group,$app)
 while (($line = [Console]::ReadLine()) -ne $null) {
   try {
     $m = ConvertFrom-Json -InputObject $line

@@ -9,7 +9,7 @@
 ```powershell
 ./tests/Run-LocalRegression.ps1
 ./tests/Run-LocalRegression.ps1 -Desktop
-./tests/Verify-Portable.ps1 -Executable ./Transmit-v2.0.0-phase6.exe
+./tests/Verify-Portable.ps1 -Executable ./Transmit-v2.0.0-phase7.exe
 ```
 
 默认使用测试进程模拟 ADB，覆盖失败退出码、超时、取消、预览缓存、任务管理器解析和两万条目录的界面响应。`-Desktop` 额外验证托盘左键和自启动开关，会暂时修改当前用户的自启动项并在 finally 中恢复原值。

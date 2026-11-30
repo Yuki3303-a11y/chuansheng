@@ -2,7 +2,7 @@
 
 Kotlin 原生界面，Android 8+；目标 Android 16。通知与协作均不需要 Root。仅连接手机回环地址，经已授权 USB ADB reverse 到 Windows，不使用云账号。
 
-当前本地版本 `0.6.0-local`（versionCode 6）。「连接」页增加熄屏通知的电池设置。「文件」页可用系统文件选择器发送手机文件或领取电脑共享的文件。使用细节见 [使用说明](../docs/ANDROID-USAGE.md)。
+当前本地版本 `0.7.0-local`（versionCode 7）。「连接」页增加熄屏通知的电池设置。「文件」页可用系统文件选择器发送手机文件或领取电脑共享的文件。使用细节见 [使用说明](../docs/ANDROID-USAGE.md)。
 
 构建需 JDK17、Android API36/Build Tools36.0.0：
 

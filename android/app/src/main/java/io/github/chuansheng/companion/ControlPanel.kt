@@ -42,40 +42,12 @@ class ControlPanel(context: Context) : LinearLayout(context) {
         orientation = VERTICAL
         state.setPadding(0, context.dp(6), 0, context.dp(8))
         addView(state)
-        val nav = LinearLayout(context)
-        addView(nav)
-        val panes = List(4) {
-            LinearLayout(context).apply {
-                orientation = VERTICAL
-                setPadding(0, context.dp(8), 0, 0)
-                visibility = GONE
-            }.also { pane -> addView(pane) }
-        }
-        val tabs = listOf("鼠标", "输入", "媒体", "快捷").map { label ->
-            Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-                text = label
-                minWidth = 0
-                minHeight = context.dp(48)
-                setPadding(context.dp(6), 0, context.dp(6), 0)
-                nav.addView(this, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            }
-        }
-        fun select(index: Int) {
-            panes.forEachIndexed { i, pane -> pane.visibility = if (i == index) VISIBLE else GONE }
-            tabs.forEachIndexed { i, tab ->
-                tab.isSelected = i == index
-                tab.setTextColor(Color.rgb(28, 48, 79))
-                tab.backgroundTintList = null
-                tab.background = surface(if (i == index) Color.rgb(220, 233, 255) else Color.TRANSPARENT)
-            }
-        }
-        tabs.forEachIndexed { i, tab -> tab.setOnClickListener { select(i) } }
-        select(0)
-
-        buildPointer(panes[0])
-        buildInput(panes[1])
-        buildMedia(panes[2])
-        val shortcuts = panes[3]
+        buildPointer(this)
+        buildInput(this)
+        sectionTitle("媒体与音量")
+        buildMedia(this)
+        sectionTitle("快捷操作")
+        val shortcuts = this
         keyLabels.indices.chunked(3).forEach { indices ->
             shortcuts.addView(row(*indices.map { i ->
                 actionButton(keyLabels[i]) { send("key", name = Control.keys[i]) }
@@ -91,21 +63,70 @@ class ControlPanel(context: Context) : LinearLayout(context) {
         refresh()
     }
 
+    private fun sectionTitle(label: String) {
+        addView(TextView(context).apply {
+            text = label
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(context.dp(4), context.dp(14), 0, context.dp(4))
+        })
+    }
+
     private fun buildPointer(pane: LinearLayout) {
         val pad = TextView(context).apply {
-            text = "触控板\n单指移动  ·  双指滚动"
+            text = "触控板\n轻点左键  ·  长按右键\n单指移动  ·  双指滚动"
             textSize = 17f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(28, 48, 79))
             background = surface(Color.rgb(231, 239, 252))
-            contentDescription = "电脑触控板，单指移动鼠标，双指纵向滚动"
+            contentDescription = "电脑触控板，轻点左键，长按右键，单指移动，双指滚动"
         }
-        val height = (resources.configuration.screenHeightDp * 0.40).toInt().coerceIn(190, 355)
+        val height = (resources.configuration.screenHeightDp * 0.32).toInt().coerceIn(160, 275)
         pane.addView(pad, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(height)))
         controls.add(pad)
         var x=0f; var y=0f; var fingers=0; var last=0L
+        var startX = 0f
+        var startY = 0f
+        var moving = false
+        var longPressed = false
+        var owner: UsbService? = null
+        var generation = -1L
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        fun currentGesture() = owner != null && UsbService.current === owner &&
+            owner?.canControl == true && owner?.controlGeneration() == generation &&
+            pad.isShown && pad.hasWindowFocus()
+        pad.setOnClickListener { send("click", button = "left") }
+        pad.setOnLongClickListener {
+            send("click", button = "right")
+            true
+        }
+        val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean =
+                !moving && currentGesture() && pad.performClick()
+            override fun onLongPress(e: MotionEvent) {
+                if (!moving && currentGesture()) {
+                    longPressed = true
+                    pad.performLongClick()
+                }
+            }
+        })
         pad.setOnTouchListener { view,event ->
-            if(!view.isEnabled || UsbService.current?.canControl != true) false else {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                owner = UsbService.current
+                generation = owner?.controlGeneration() ?: -1
+                startX = event.x
+                startY = event.y
+                moving = false
+                longPressed = false
+            }
+            if (event.pointerCount > 1 || kotlin.math.hypot(event.x - startX, event.y - startY) > slop) moving = true
+            gestures.onTouchEvent(event)
+            if (!view.isEnabled || !currentGesture()) {
+                owner = null
+                view.parent.requestDisallowInterceptTouchEvent(false)
+                false
+            } else {
                 val cx=(0 until event.pointerCount).sumOf { event.getX(it).toDouble() }.toFloat()/event.pointerCount
                 val cy=(0 until event.pointerCount).sumOf { event.getY(it).toDouble() }.toFloat()/event.pointerCount
                 when(event.actionMasked) {
@@ -113,19 +134,15 @@ class ControlPanel(context: Context) : LinearLayout(context) {
                     MotionEvent.ACTION_MOVE -> {
                         if(fingers!=event.pointerCount) { x=cx; y=cy; fingers=event.pointerCount }
                         val now=SystemClock.elapsedRealtime()
-                        if(now-last>=17) {
+                        if(moving && !longPressed && now-last>=17) {
                             if(fingers==1) { val dx=(cx-x).toInt().coerceIn(-200,200); val dy=(cy-y).toInt().coerceIn(-200,200); if(dx!=0 || dy!=0) { send("move",dx=dx,dy=dy); x=cx; y=cy; last=now } }
                             else if(fingers==2) { val delta=((y-cy)/(24*resources.displayMetrics.density)).toInt().coerceIn(-10,10); if(delta!=0) { send("scroll",delta=delta); x=cx; y=cy; last=now } }
                         }
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { fingers=0; parent.requestDisallowInterceptTouchEvent(false); if(event.actionMasked==MotionEvent.ACTION_UP) view.performClick() }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { fingers=0; parent.requestDisallowInterceptTouchEvent(false); owner=null }
                 }; true
             }
         }
-        pane.addView(row(
-            actionButton("鼠标左键") { send("click", button = "left") },
-            actionButton("鼠标右键") { send("click", button = "right") }
-        ))
     }
 
     private fun buildInput(pane: LinearLayout) {

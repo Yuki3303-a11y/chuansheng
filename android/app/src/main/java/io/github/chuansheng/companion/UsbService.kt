@@ -52,19 +52,24 @@ class UsbService : Service() {
         if (Build.VERSION.SDK_INT>=33) registerReceiver(screenReceiver,screenFilter,RECEIVER_NOT_EXPORTED) else registerReceiver(screenReceiver,screenFilter)
         screenReceiverRegistered=true
         reader=Thread({ connectLoop() },"usb-transport").also { it.start() }
-        timer.scheduleWithFixedDelay({ if (authenticated) enqueue { send(JSONObject().put("type","ping")) } },15,15,TimeUnit.SECONDS)
-        timer.scheduleWithFixedDelay({ fileSession?.expireDownload() },5,5,TimeUnit.SECONDS)
+        var maintenanceTick = false
         timer.scheduleWithFixedDelay({
-            updateNotificationWakeLock(renew = true)
-            if (running && authenticated && notifications && UsbBackground.enabled(this)) {
-                NotificationBridge.requestRebindIfGranted(this)
+            if (authenticated) {
+                enqueue { send(JSONObject().put("type","ping")) }
+                fileSession?.expireDownload()
+                maintenanceTick = !maintenanceTick
+                if (maintenanceTick) updateNotificationWakeLock(renew = true)
+                if (maintenanceTick && notifications && NotificationBridge.current == null && UsbBackground.enabled(this)) {
+                    NotificationBridge.requestRebindIfGranted(this)
+                }
             }
-        },15,30,TimeUnit.SECONDS)
+        },15,15,TimeUnit.SECONDS)
         return START_STICKY
     }
 
     @Synchronized private fun updateNotificationWakeLock(renew: Boolean = false) {
         val needed = running && authenticated && notifications && NotificationBridge.current != null &&
+            !getSystemService(PowerManager::class.java).isInteractive &&
             UsbBackground.enabled(this) && UsbBackground.batteryExempt(this)
         if (needed) {
             // Renew while connected. Android releases it if the watchdog stops running.

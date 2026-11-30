@@ -28,7 +28,7 @@ namespace PhoneAudioTray
 
     internal static class Program
     {
-        public const string AppVersion = "2.0.0-phase6";
+        public const string AppVersion = "2.0.0-phase7";
         private static bool usbTetherInProgress;
         private static int sessionRevision;
 
