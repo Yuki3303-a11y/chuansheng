@@ -61,9 +61,9 @@
 
 ## 下载与使用
 
-要体验 2.0 的 USB 双向协作，请按[从源码构建](#从源码构建)编译 Windows 便携版，并按 [Android 构建说明](android/README.md)构建配套 APK。
+**[下载传声 2.0 公开测试版](https://github.com/Yuki3303-a11y/chuansheng/releases/tag/v2.0.0-phase9)**。在附件中下载 Windows 便携 EXE。需要手机通知同步、手机控制电脑或从手机发起文件传输时，再安装同页的 Android APK。此 APK 使用调试签名，后续改用正式签名时通常需要卸载重装并重新配对。
 
-1. 使用已发布的 1.1 系列时，可从 [v1.1.5 Release](https://github.com/Yuki3303-a11y/chuansheng/releases/tag/v1.1.5) 下载 `Transmit-v1.1.5.exe`（便携版单文件，约 25 MB，内含 scrcpy 与 adb）
+1. 体验 2.0 请下载 `Transmit-v2.0.0-phase9.exe`；需要此前的稳定版可下载 [v1.1.5](https://github.com/Yuki3303-a11y/chuansheng/releases/tag/v1.1.5)。两个版本的便携包均已包含 scrcpy 和 ADB。
 2. 双击运行（文件名可随意改）→ **首次会解压约 25 MB** 到 `%LOCALAPPDATA%\PhoneAudioTray\`（5~15 秒）
 3. 托盘出现图标，左键或右键 →「连接手机」打开连接窗口 → 选设备 → 连接
 4. 右键托盘菜单可开画面、调音量、传文件、看进程
