@@ -373,25 +373,25 @@ namespace PhoneAudioTray
         private readonly ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 1000 };
         private bool busy;
+        private readonly Button pair = new Button { Text = "配对 USB 手机", AutoSize = true };
+        private readonly Button pause = new Button { AutoSize = true };
+        private readonly Button forget = new Button { Text = "撤销配对", AutoSize = true };
         internal CooperationDialog()
         {
             Text = "USB 双向协作"; Width = 860; Height = 640; MinimumSize = new Size(780, 580); StartPosition = FormStartPosition.CenterScreen;
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 192, Padding = new Padding(8) };
-            var pair = new Button { Text = "配对 USB 手机", AutoSize = true };
             pair.Click += async (s,e) => {
                 if (busy) return;
                 if (Cooperation.Settings.Serial.Length > 0 && MessageBox.Show(this, "重新配对会撤销原电脑配对，并关闭所有协作权限。继续？", "重新配对", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-                busy = true; pair.Enabled = false;
+                busy = true; RefreshState();
                 try { await Task.Run(() => Cooperation.Pair()); notifications.Checked = control.Checked = allowLock.Checked = files.Checked = false; }
                 catch (Exception ex) { MessageBox.Show(this, ex.Message, "配对", MessageBoxButtons.OK, MessageBoxIcon.Information); }
-                finally { busy = false; pair.Enabled = true; RefreshState(); }
+                finally { busy = false; RefreshState(); }
             };
-            var pause = new Button { Text = "暂停／恢复", AutoSize = true };
-            pause.Click += async (s,e) => { if (busy) return; busy = true; try { await Task.Run(() => Cooperation.Enable(!Cooperation.Settings.Enabled)); } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); } };
-            var forget = new Button { Text = "撤销配对", AutoSize = true };
+            pause.Click += async (s,e) => { if (busy) return; busy = true; RefreshState(); try { await Task.Run(() => Cooperation.Enable(!Cooperation.Settings.Enabled)); } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); } };
             forget.Click += async (s,e) => {
                 if (busy || MessageBox.Show(this, "撤销这台电脑的协作配对？不会影响原有音视频和文件功能。", "撤销配对", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-                busy = true; try { await Task.Run(() => Cooperation.Forget()); notifications.Checked = control.Checked = allowLock.Checked = files.Checked = false; } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); }
+                busy = true; RefreshState(); try { await Task.Run(() => Cooperation.Forget()); notifications.Checked = control.Checked = allowLock.Checked = files.Checked = false; } catch (Exception ex) { MessageBox.Show(this, ex.Message); } finally { busy = false; RefreshState(); }
             };
             notifications.Checked = Cooperation.Settings.Notifications;
             control.Checked = Cooperation.Settings.Control; allowLock.Checked = Cooperation.Settings.Lock;
@@ -469,8 +469,13 @@ namespace PhoneAudioTray
         }
         private void RefreshState()
         {
+            if (IsDisposed) return;
             status.Text = "  " + Cooperation.State;
-            bool paired = Cooperation.Settings.Serial.Length > 0;
+            var settings = Cooperation.Settings;
+            bool paired = settings.Serial.Length > 0;
+            pause.Text = settings.Enabled ? "暂停协作" : "恢复协作";
+            pair.Enabled = !busy && !changingFiles;
+            pause.Enabled = forget.Enabled = paired && pair.Enabled;
             notifications.Enabled = control.Enabled = paired && !busy;
             allowLock.Enabled = paired && control.Checked && !busy;
             files.Enabled = paired && !busy && !changingFiles;
@@ -483,12 +488,22 @@ namespace PhoneAudioTray
             if (revision == lastRevision) return;
             var rows = Cooperation.Notifications.Snapshot(); lastRevision = revision;
             var selected = list.SelectedItems.Count == 1 ? (PhoneNotification)list.SelectedItems[0].Tag : null;
+            var top = list.IsHandleCreated ? list.TopItem : null;
+            int topIndex = top == null ? 0 : top.Index;
+            var anchor = topIndex > 0 ? (PhoneNotification)top.Tag : null;
+            var focused = list.FocusedItem == null ? null : (PhoneNotification)list.FocusedItem.Tag;
+            ListViewItem restoredTop = null;
             list.BeginUpdate(); list.Items.Clear();
             foreach (var row in rows) {
                 var item = new ListViewItem(new[] { row.App, row.Title, row.Text, row.TimeText }) { Tag = row };
-                list.Items.Add(item); item.Selected = selected != null && row.OpenId == selected.OpenId;
+                list.Items.Add(item);
+                if (selected != null && row.OpenId == selected.OpenId) item.Selected = true;
+                if (focused != null && row.OpenId == focused.OpenId) item.Focused = true;
+                if (anchor != null && row.OpenId == anchor.OpenId) restoredTop = item;
             }
             list.EndUpdate();
+            if (anchor != null && list.Items.Count > 0)
+                list.TopItem = restoredTop ?? list.Items[Math.Min(topIndex, list.Items.Count - 1)];
         }
     }
 }

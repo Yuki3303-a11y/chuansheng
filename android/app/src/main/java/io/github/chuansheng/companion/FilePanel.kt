@@ -24,15 +24,19 @@ internal class FilePanel(private val activity: Activity, selection: FileSelectio
     private val offered = TextView(activity)
     private val progressText = TextView(activity)
     private val progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
-    private val sendButton = Button(activity).apply { text = "选择手机文件并发送" }
+    private val sendButton = Button(activity).apply { text = "选择手机文件并发送"; primaryAction() }
     private val refreshButton = Button(activity).apply { text = "刷新电脑分享" }
-    private val receiveButton = Button(activity).apply { text = "选择保存位置并接收" }
+    private val receiveButton = Button(activity).apply { text = "选择保存位置并接收"; primaryAction() }
     private val cancelButton = Button(activity).apply { text = "取消传输" }
     var pending = selection; private set
 
     init {
         orientation = VERTICAL
-        listOf(status, sendButton, offered, refreshButton, receiveButton, progressText, progress, cancelButton).forEach { addView(it) }
+        heading("发送到电脑")
+        addView(status)
+        addView(sendButton)
+        heading("从电脑接收")
+        listOf(offered, refreshButton, receiveButton, progressText, progress, cancelButton).forEach { addView(it) }
         sendButton.setOnClickListener { pick(false) }
         receiveButton.setOnClickListener { pick(true) }
         refreshButton.setOnClickListener { UsbService.current?.fileSession?.refresh(); refresh() }
@@ -50,7 +54,7 @@ internal class FilePanel(private val activity: Activity, selection: FileSelectio
         sendButton.isEnabled = ready
         refreshButton.isEnabled = ready
         receiveButton.isEnabled = ready && offer != null
-        cancelButton.isEnabled = state?.busy == true
+        cancelButton.visibility = if (state?.busy == true) View.VISIBLE else View.GONE
         val size = state?.size
         val showProgress = state?.busy == true && size != null
         progress.visibility = if (showProgress) View.VISIBLE else View.GONE

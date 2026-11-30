@@ -1,0 +1,11 @@
+<resources>
+    <style name="TransmitBaseTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">@color/canvas</item>
+        <item name="android:navigationBarColor">@color/panel</item>
+        <item name="android:buttonStyle">@style/TransmitButton</item>
+    </style>
+    <style name="TransmitTheme" parent="TransmitBaseTheme"/>
+</resources>

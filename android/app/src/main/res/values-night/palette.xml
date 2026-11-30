@@ -1,0 +1,13 @@
+<resources>
+    <color name="canvas">#0E191B</color>
+    <color name="panel">#17272A</color>
+    <color name="ink">#E2F1EB</color>
+    <color name="muted">#ADC3BE</color>
+    <color name="accent">#94E5D1</color>
+    <color name="soft">#213E38</color>
+    <color name="edge">#36514D</color>
+    <color name="disabled">#223230</color>
+    <color name="disabled_ink">#94AAA4</color>
+    <color name="primary">#A5ECD7</color>
+    <color name="on_primary">#10352F</color>
+</resources>

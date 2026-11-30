@@ -1,12 +1,14 @@
 # 传声 · Transmit
 
-> 本地测试版 **2.0.0-phase8.2**，配套 Android **0.7.1-local**。阶段计划和实测范围见 [2.0 开发记录](docs/TRANSMIT-2.0.md)。
+> 本地测试版 **2.0.0-phase9**，配套 Android **0.8.0-local**。阶段计划和实测范围见 [2.0 开发记录](docs/TRANSMIT-2.0.md)。
+
+手机用底部导航切换连接、电脑控制、通知与隐私、文件。Windows 协作通知列表在收到新消息时会保留当前阅读位置。
 
 投屏时点进手机输入框，即可用 Windows 中文输入法选词上屏。点击传声转发的 Windows 手机通知，或双击「USB 双向协作」中的通知，可以在手机实体屏幕关闭的状态下投屏打开来源应用。有安全锁时需完成 Android 验证；保持同一投屏会话，便可继续在电脑上回复。
 
 新增「熄屏投屏」：先勾选再开启画面，或在单路投屏时切换。复用 scrcpy 实体显示电源控制，切换不重启音视频进程；USB 投屏期间保持设备唤醒，关闭时由 scrcpy 恢复。多路画面请在各窗口使用 Alt+O / Alt+Shift+O。手机手动按电源键后，菜单勾选仍表示启动偏好，不是屏幕传感状态。
 
-在 PowerShell 运行 `./build.ps1 -Portable`，生成 `Transmit-v2.0.0-phase8.2.exe`。托盘和「USB 双向协作」窗口都可开启手机 USB 网络共享；切换导致原 USB 音视频会话掉线时，传声会等待手机重新连接并恢复会话。手机端「连接」页提供熄屏通知的电池设置入口。运行中可在资源管理器右键单个文件，通过「传声 → 发送到手机」推送。手机端「文件」页可主动发送以及领取电脑共享的文件。安装和权限见 [Android 使用与构建](android/README.md) 和 [协作操作说明](docs/ANDROID-USAGE.md)。
+在 PowerShell 运行 `./build.ps1 -Portable`，生成 `Transmit-v2.0.0-phase9.exe`。托盘和「USB 双向协作」窗口都可开启手机 USB 网络共享；切换导致原 USB 音视频会话掉线时，传声会等待手机重新连接并恢复会话。手机端「连接」页提供熄屏通知的电池设置入口。运行中可在资源管理器右键单个文件，通过「传声 → 发送到手机」推送。手机端「文件」页可主动发送以及领取电脑共享的文件。安装和权限见 [Android 使用与构建](android/README.md) 和 [协作操作说明](docs/ANDROID-USAGE.md)。
 
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 ![.NET](https://img.shields.io/badge/.NET%20Framework-4.x-512BD4)

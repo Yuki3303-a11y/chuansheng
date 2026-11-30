@@ -12,16 +12,18 @@ class NotificationBridge : NotificationListenerService() {
     companion object {
         @Volatile var current: NotificationBridge? = null; private set
 
-        internal fun requestRebindIfGranted(context: Context) {
-            if (current != null) return
+        internal fun accessGranted(context: Context): Boolean {
             val component = ComponentName(context, NotificationBridge::class.java)
-            val granted = if (Build.VERSION.SDK_INT >= 27) {
+            return if (Build.VERSION.SDK_INT >= 27) {
                 context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(component)
             } else {
                 SystemSettings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
                     ?.split(':')?.any { ComponentName.unflattenFromString(it) == component } == true
             }
-            if (granted) {
+        }
+        internal fun requestRebindIfGranted(context: Context) {
+            if (current == null && accessGranted(context)) {
+                val component = ComponentName(context, NotificationBridge::class.java)
                 try { requestRebind(component) } catch (_: SecurityException) { /* Access revoked concurrently. */ }
             }
         }

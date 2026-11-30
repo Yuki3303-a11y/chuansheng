@@ -167,17 +167,31 @@ namespace PhoneAudioTray {
                 } finally { listener.Stop(); }
                 Cooperation.Notifications.Sink = (a,item,silent) => { };
                 Cooperation.Notifications.Clear();
-                for (int i=0;i<20;i++) Cooperation.Notifications.Upsert(Notification("long-"+i,new string('x',4000)));
+                for (int i=0;i<64;i++) Cooperation.Notifications.Upsert(Notification("long-"+i,new string('x',4000)));
                 using (var dialog = new CooperationDialog()) {
                     var refresh = typeof(CooperationDialog).GetMethod("RefreshState",BindingFlags.Instance|BindingFlags.NonPublic);
                     refresh.Invoke(dialog,null);
                     var list = (System.Windows.Forms.ListView)typeof(CooperationDialog).GetField("list",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(dialog);
-                    Check(list.Items.Count==20,"large valid notification collection refreshes without aggregate JSON limit");
+                    Check(list.Items.Count==64,"large valid notification collection refreshes without aggregate JSON limit");
+                    dialog.ShowInTaskbar = false;
+                    dialog.Opacity = 0;
+                    dialog.Show();
+                    list.TopItem = list.Items[12];
+                    var anchor = ((PhoneNotification)list.TopItem.Tag).OpenId;
+                    var chosen = list.Items[list.TopItem.Index + 2];
+                    var chosenId = ((PhoneNotification)chosen.Tag).OpenId;
+                    chosen.Selected = chosen.Focused = true;
+                    Cooperation.Notifications.Upsert(Notification("new", "incoming"));
+                    refresh.Invoke(dialog,null);
+                    Check(((PhoneNotification)list.TopItem.Tag).OpenId == anchor, "incoming notice preserves scrolled position");
+                    Check(list.SelectedItems.Count == 1 && ((PhoneNotification)list.SelectedItems[0].Tag).OpenId == chosenId &&
+                        list.FocusedItem == list.SelectedItems[0], "refresh preserves selection and keyboard focus");
+                    Cooperation.Notifications.Remove("new");
                     long before=Cooperation.Notifications.Revision;
                     Cooperation.Notifications.Upsert(Notification("long-0",new string('x',4000)));
                     Check(Cooperation.Notifications.Revision==before,"deduplicated notification does not change revision");
                     Cooperation.Notifications.Remove("long-0"); refresh.Invoke(dialog,null);
-                    Check(list.Items.Count==19 && Cooperation.Notifications.Revision>before,"removal revision refreshes notification list");
+                    Check(list.Items.Count==63 && Cooperation.Notifications.Revision>before,"removal revision refreshes notification list");
                     Cooperation.Notifications.Clear(); refresh.Invoke(dialog,null);
                     Check(list.Items.Count==0,"clear revision refreshes notification list");
                 }

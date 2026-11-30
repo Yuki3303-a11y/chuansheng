@@ -2,8 +2,13 @@ package io.github.chuansheng.companion
 
 import android.app.AlertDialog
 import android.content.Context
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.text.TextWatcher
+import android.text.Editable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.text.style.RelativeSizeSpan
+import android.graphics.Typeface
 import android.os.SystemClock
 import android.text.InputFilter
 import android.view.*
@@ -15,6 +20,8 @@ class ControlPanel(context: Context) : LinearLayout(context) {
     private val controls=mutableListOf<View>()
     private val state=TextView(context)
     private val lockButton: Button
+    private lateinit var textInput: EditText
+    private lateinit var submit: Button
     private val runMacro: Button
     private val keyLabels = listOf("复制", "粘贴", "剪切", "撤销", "全选", "切换窗口", "回车", "退格", "Esc")
     private val macro = Settings.prefs(context).getString("macro", "").orEmpty()
@@ -34,19 +41,16 @@ class ControlPanel(context: Context) : LinearLayout(context) {
     private fun row(vararg buttons: Button) = LinearLayout(context).apply {
         buttons.forEach { addView(it, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)) }
     }
-    private fun surface(color: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = context.dp(12).toFloat()
-    }
     init {
         orientation = VERTICAL
+        heading("电脑触控板")
         state.setPadding(0, context.dp(6), 0, context.dp(8))
         addView(state)
         buildPointer(this)
         buildInput(this)
-        sectionTitle("媒体与音量")
+        heading("媒体与音量")
         buildMedia(this)
-        sectionTitle("快捷操作")
+        heading("快捷操作")
         val shortcuts = this
         keyLabels.indices.chunked(3).forEach { indices ->
             shortcuts.addView(row(*indices.map { i ->
@@ -63,22 +67,18 @@ class ControlPanel(context: Context) : LinearLayout(context) {
         refresh()
     }
 
-    private fun sectionTitle(label: String) {
-        addView(TextView(context).apply {
-            text = label
-            textSize = 16f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(context.dp(4), context.dp(14), 0, context.dp(4))
-        })
-    }
-
     private fun buildPointer(pane: LinearLayout) {
         val pad = TextView(context).apply {
-            text = "触控板\n轻点左键  ·  长按右键\n单指移动  ·  双指滚动"
-            textSize = 17f
+            val title = "触控板"
+            text = SpannableString("$title\n轻点左键  ·  长按右键\n单指移动  ·  双指滚动").apply {
+                setSpan(StyleSpan(Typeface.BOLD), 0, title.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(RelativeSizeSpan(1.5f), 0, title.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            textSize = 15f
+            setLineSpacing(context.dp(4).toFloat(), 1f)
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(28, 48, 79))
-            background = surface(Color.rgb(231, 239, 252))
+            setTextColor(context.getColor(R.color.accent))
+            background = context.rounded(R.color.soft, 18)
             contentDescription = "电脑触控板，轻点左键，长按右键，单指移动，双指滚动"
         }
         val height = (resources.configuration.screenHeightDp * 0.32).toInt().coerceIn(160, 275)
@@ -153,14 +153,23 @@ class ControlPanel(context: Context) : LinearLayout(context) {
             isSaveEnabled = false
             imeOptions = EditorInfo.IME_ACTION_SEND
         }
-        val sendText = { send("text", text = input.text.toString()) }
+        textInput = input
+        val sendText = { if (input.text.isNotEmpty()) send("text", text = input.text.toString()) }
+        submit = actionButton("发送文字", requiresControl = false, action = sendText)
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                submit.isEnabled = !s.isNullOrEmpty() && UsbService.current?.canControl == true
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
         input.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_SEND) { sendText(); true } else false
         }
         pane.addView(input)
         controls.add(input)
         pane.addView(row(
-            actionButton("发送文字", action = sendText),
+            submit,
             actionButton("电脑回车") { send("key", name = "enter") }
         ))
     }
@@ -238,9 +247,11 @@ class ControlPanel(context: Context) : LinearLayout(context) {
         val service=UsbService.current
         val enabled=service?.canControl==true
         controls.forEach { it.isEnabled=enabled }
+        submit.isEnabled = enabled && textInput.text.isNotEmpty()
         lockButton.isEnabled=service?.canLock==true
         runMacro.isEnabled = enabled && macro.isNotEmpty()
-        state.text = if (enabled) service.controlResult.ifBlank { "已授权控制" }
+        val message = if (enabled) service.controlResult.ifBlank { "已授权控制" }
             else "连接 USB 后，在电脑端允许手机控制"
+        if (state.text.toString() != message) state.text = message
     }
 }
